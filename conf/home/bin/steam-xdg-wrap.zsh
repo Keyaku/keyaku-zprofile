@@ -12,8 +12,10 @@
 #
 #   private            — a persistent private home at $XDG_STATE_HOME/steam is
 #                        bound over $HOME, with only the dirs Steam must share
-#                        (library, ~/.steam, cache, ~/.config) bound back to their
-#                        real locations. EVERYTHING else a game scatters into $HOME
+#                        (library, ~/.steam, ~/.config and the XDG config, data,
+#                        state and cache dirs) bound back to their real locations,
+#                        so a game that follows $XDG_*_HOME writes where the
+#                        variables say. EVERYTHING else a game scatters into $HOME
 #                        (~/.pki, ~/.SomeNativeGame, …) lands in the private home
 #                        instead — persisted there, never touching the real $HOME.
 #                        Caveat: real ~/Documents, ~/Downloads, … are not visible
@@ -48,6 +50,7 @@ readonly THIS_NAME=${THIS:r}
 readonly STEAM_REAL=/usr/bin/steam
 
 readonly MODE="${STEAM_XDG_MODE:-bind}"
+readonly XDG_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}"
 readonly XDG_DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
 readonly XDG_STATE="${XDG_STATE_HOME:-$HOME/.local/state}"
 readonly XDG_CACHE="${XDG_CACHE_HOME:-$HOME/.local/cache}"
@@ -99,10 +102,16 @@ case "$MODE" in
 
 		# Real-home paths Steam must see through the private home. Steam state and
 		# the (large, in-place) library live under these; ~/.config carries
-		# fontconfig/audio/theme integration; the cache keeps shaders shared.
+		# fontconfig/audio/theme integration; the cache keeps shaders shared. The
+		# XDG base dirs are shared whole: the environment still names them, so a
+		# game that honours $XDG_CONFIG_HOME & co. would otherwise write into the
+		# private home at those same paths (its settings and saves lost to the
+		# real ones). $XDG_DATA covers $XDG_DATA/Steam.
 		typeset -a share=(
 			"$HOME/.steam"
-			"$XDG_DATA/Steam"
+			"$XDG_CONFIG"
+			"$XDG_DATA"
+			"$XDG_STATE"
 			"$XDG_CACHE"
 			"$HOME/.config"
 		)
