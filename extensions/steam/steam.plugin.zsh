@@ -143,3 +143,11 @@ function steam-app-proton {
 if (( ${+commands[com.valvesoftware.Steam]} )) && ! (( ${commands[steam]} || ${commands[steam-native]} )); then
 	alias steam='com.valvesoftware.Steam'
 fi
+
+### Native version: launch from the shell with the same wrapped command as the desktop entry
+# (setup_steam_xdg bakes it there), so a terminal launch also stays out of the real $HOME.
+if (( ${+commands[steam]} )) && [[ -r "${XDG_DATA_HOME}/applications/steam.desktop" ]]; then
+	_steam_exec=$(sed -n 's/^Exec=\(.*steam-xdg-wrap[^ ]*\) %U$/\1/p' "${XDG_DATA_HOME}/applications/steam.desktop" | head -1)
+	[[ -n "$_steam_exec" ]] && alias steam="$_steam_exec"
+	unset _steam_exec
+fi

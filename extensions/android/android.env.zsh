@@ -13,6 +13,16 @@ if ! whatami Android; then
 		export ANDROID_PREFS_ROOT="$ANDROID_ROOT"
 		# Legacy, deprecated fallback var
 		export ANDROID_SDK_HOME="$ANDROID_ROOT"
+		# adb ignores ANDROID_USER_HOME and the emulator writes its console token
+		# to $HOME regardless: conf/home/bin/xdg-home-wrap.sh runs adb, fastboot and
+		# emulator with HOME=$ANDROID_ROOT (setup_xdg_home_wrap links it into
+		# ~/.local/bin). Something ran them unwrapped: move what they wrote back.
+		if [[ -d "$HOME"/.android && ! -L "$HOME"/.android ]]; then
+			xdg-migrate -a "$HOME"/.android "$ANDROID_USER_HOME"
+		fi
+		if [[ -f "$HOME"/.emulator_console_auth_token ]]; then
+			xdg-migrate -a "$HOME"/.emulator_console_auth_token "$ANDROID_ROOT"/.emulator_console_auth_token
+		fi
 
 		# Android development. Prefer sdk/ over ndk/
 		if [[ -d "${ANDROID_ROOT}"/sdk ]]; then

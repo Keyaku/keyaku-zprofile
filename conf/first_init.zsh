@@ -532,6 +532,70 @@ function setup_steam_xdg {
 			print_fn -s "Migrated ~/.pki into $xdg_pki — now namespace-bound at launch."
 	fi
 
+	# Private mode keeps ~/.steam in the private home: move a real ~/.steam there.
+	# Only with Steam closed, since it holds Steam's pid, pipe and token.
+	if [[ "$STEAM_XDG_MODE" == private && -d "$HOME/.steam" && ! -L "$HOME/.steam" ]]; then
+		if pgrep -u "$UID" -x steam >/dev/null; then
+			print_fn -w "Steam is running: close it and run this step again to move ~/.steam into the private home."
+		else
+			xdg-migrate "$HOME/.steam" "${XDG_STATE_HOME:-$HOME/.local/state}/steam/.steam"
+		fi
+	fi
+
+	return 0
+}
+
+# Routes tools that hardcode a dotdir in $HOME through conf/home/bin/xdg-home-wrap.sh,
+# which runs them with HOME under $XDG_DATA_HOME (see the mapping there). Links the
+# wrapper into ~/.local/bin under each installed tool's name, then retires the
+# tool's ~/.<dotdir>: a real dir is migrated to <fake HOME>/.<dotdir>; a symlink
+# (the older layout, pointing at the data) is dropped, and data that sat directly
+# in the fake HOME is moved one level down into .<dotdir>.
+function setup_xdg_home_wrap {
+	local script="$ZDOTDIR/conf/home/bin/xdg-home-wrap.sh"
+	local bindir="$HOME/.local/bin" data="${XDG_DATA_HOME:-$HOME/.local/share}"
+	local android="$data/android"
+	# tool -> "dotdir fake-HOME" (keep in sync with the case in xdg-home-wrap.sh)
+	local -A tools=(
+		[adb]=".android $android"
+		[fastboot]=".android $android"
+		[emulator]=".android $android"
+		[ollama]=".ollama $data/ollama"
+		[pymobiledevice3]=".pymobiledevice3 $data/pymobiledevice3"
+	)
+	[[ -d "$bindir" ]] || mkdir -p "$bindir"
+
+	local tool dot home target link
+	for tool in ${(k)tools}; do
+		# emulator is not in PATH: it lives in the SDK
+		if [[ "$tool" == emulator ]]; then
+			[[ -x "$android/sdk/emulator/emulator" ]] || continue
+		else
+			command-has "$tool" || continue
+		fi
+		link="$bindir/$tool"
+		if [[ ! -L "$link" || "$(readlink -f "$link")" != "$script" ]]; then
+			[[ -e "$link" && ! -L "$link" ]] && { print_fn -w "$link exists and is not a symlink: skipping $tool"; continue; }
+			ln -sfn "$script" "$link" && print_fn -s "XDG HOME wrapper linked: $link"
+		fi
+
+		dot="${tools[$tool][(w)1]}" home="${tools[$tool][(w)2]}"
+		target="$home/$dot"
+		if [[ -L "$HOME/$dot" ]]; then
+			if [[ "$(readlink -f "$HOME/$dot")" == "$(readlink -f "$home")" && ! -e "$target" ]]; then
+				mv "$home" "$home.tmp" && mkdir -p "$home" && mv "$home.tmp" "$target" &&
+					print_fn -s "Moved $home into $target"
+			fi
+			rm -f "$HOME/$dot" && print_fn -s "Removed the ~/$dot symlink"
+		elif [[ -d "$HOME/$dot" ]]; then
+			xdg-migrate "$HOME/$dot" "$target"
+		fi
+	done
+
+	# The emulator writes its console token next to .android in the fake HOME.
+	[[ -f "$HOME/.emulator_console_auth_token" ]] &&
+		mv "$HOME/.emulator_console_auth_token" "$android/" &&
+		print_fn -s "Moved ~/.emulator_console_auth_token into $android"
 	return 0
 }
 
@@ -640,7 +704,7 @@ typeset -ra BASE_FUNCTIONS=(install_pkgs setup_submodules setup_zsh setup_ssh se
 # Android functions
 typeset -ra ANDROID_FUNCTIONS=(setup_termux)
 # Linux functions
-typeset -ra LINUX_FUNCTIONS=(setup_xdg setup_de setup_pulse setup_steam_xdg setup_syncthing setup_root setup_borg setup_claude)
+typeset -ra LINUX_FUNCTIONS=(setup_xdg setup_de setup_pulse setup_steam_xdg setup_xdg_home_wrap setup_syncthing setup_root setup_borg setup_claude)
 # Arch Linux functions
 typeset -ra ARCH_FUNCTIONS=(setup_pacman)
 
@@ -652,7 +716,8 @@ typeset -rA FN_DESCRIPTIONS=(
 	[setup_termux]="Set up Termux (mirrors, storage, .termux config)"
 	[setup_xdg]="Disable xdg-user-dirs-update, move ~/.config, ~/.cache under ~/.local, and set the XDG variables for logins and sudo (pam_env, sudoers.d)"
 	[setup_de]="Install desktop extras (KDE: kdeconnect)"
-	[setup_steam_xdg]="Wrap Steam so it stops creating ~/.pki"
+	[setup_steam_xdg]="Wrap Steam so it stops creating ~/.pki and ~/.steam"
+	[setup_xdg_home_wrap]="Wrap adb, fastboot, emulator, ollama and pymobiledevice3 so their dotdirs live under \$XDG_DATA_HOME"
 	[setup_root]="Share this zsh environment with root (sparse ZDOTDIR)"
 	[setup_borg]="Link this repo's borg config into \$XDG_CONFIG_HOME/borg"
 	[setup_flatpak]="Set up the Flatpak user repo and base packages"

@@ -12,7 +12,7 @@
 #
 #   private            — a persistent private home at $XDG_STATE_HOME/steam is
 #                        bound over $HOME, with only the dirs Steam must share
-#                        (library, ~/.steam, ~/.config and the XDG config, data,
+#                        (library, ~/.config and the XDG config, data,
 #                        state and cache dirs) bound back to their real locations,
 #                        so a game that follows $XDG_*_HOME writes where the
 #                        variables say. EVERYTHING else a game scatters into $HOME
@@ -100,15 +100,17 @@ case "$MODE" in
 		mkdir -p "$priv"
 		args+=(--bind "$priv" "$HOME")
 
-		# Real-home paths Steam must see through the private home. Steam state and
-		# the (large, in-place) library live under these; ~/.config carries
+		# Real-home paths Steam must see through the private home. ~/.steam is not
+		# one of them: it holds only links into $XDG_DATA/Steam plus Steam's
+		# registry, token and pid/pipe, so it stays in the private home (tools that
+		# look for Steam outside find it in $XDG_DATA/Steam). Steam state and the
+		# (large, in-place) library live under these; ~/.config carries
 		# fontconfig/audio/theme integration; the cache keeps shaders shared. The
 		# XDG base dirs are shared whole: the environment still names them, so a
 		# game that honours $XDG_CONFIG_HOME & co. would otherwise write into the
 		# private home at those same paths (its settings and saves lost to the
 		# real ones). $XDG_DATA covers $XDG_DATA/Steam.
 		typeset -a share=(
-			"$HOME/.steam"
 			"$XDG_CONFIG"
 			"$XDG_DATA"
 			"$XDG_STATE"
