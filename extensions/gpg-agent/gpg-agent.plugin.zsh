@@ -3,12 +3,30 @@
 # GNUPGHOME is exported and provisioned in gpg.env.zsh (env stage, all shells);
 # nothing to repeat here.
 
-# Ensure pinentry is configured. Pure-zsh substring test avoids a grep fork on
-# every interactive shell (the conf file is tiny, so $(<file) is cheap).
+# Ensure pinentry is configured, using wherever `pinentry` lives on this system
+# (/usr/bin on most distros, $PREFIX/bin on Termux). A pinentry-program that
+# exists is the user's choice and is kept; one pointing at a missing program
+# (e.g. a conf synced from another OS) is replaced. Pure zsh: no forks unless
+# something changes (the conf file is tiny, so $(<file) is cheap).
 () {
 	local conf="$GNUPGHOME/gpg-agent.conf"
-	[[ -f "$conf" && "$(<$conf)" == *'pinentry-program /usr/bin/pinentry'* ]] && return
-	print -r -- 'pinentry-program /usr/bin/pinentry' >> "$conf"
+	local pinentry=${commands[pinentry]}
+	[[ -n "$pinentry" ]] || return
+
+	local -a lines
+	[[ -f "$conf" ]] && lines=("${(@f)$(<$conf)}")
+	local current=${${(M)lines:#pinentry-program[[:space:]]*}[1]}
+	local current_prog=${${=current}[2]}
+	[[ -n "$current_prog" && -x "$current_prog" ]] && return
+
+	if [[ -n "$current" ]]; then
+		lines=("${(@)lines/#$current/pinentry-program $pinentry}")
+		print -rl -- $lines > "$conf"
+		print_fn -i "gpg-agent: pinentry-program '$current_prog' doesn't exist; set to '$pinentry' in $conf (edit that line to undo)"
+	else
+		print -r -- "pinentry-program $pinentry" >> "$conf"
+	fi
+	(( ${+commands[gpgconf]} )) && gpgconf --reload gpg-agent &>/dev/null
 }
 
 # Ensure the agent is up, once per session. gpg-agent.socket is socket-activated
