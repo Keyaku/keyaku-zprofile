@@ -55,18 +55,44 @@ function xdg-migrate {
 	if [[ -d "$src" ]]; then
 		print_fn -i "Migrating $src to $dst"
 		if [[ -d "$dst" ]]; then
-			$f_dryrun rsync -Prazq "$src"/ "$dst" && $f_dryrun rm -r "$src"
+			# Never overwrite DST: a tool run with the wrong HOME writes fresh
+			# defaults (a new adbkey, say) that must not replace the real ones.
+			$f_dryrun rsync -Prazq --ignore-existing "$src"/ "$dst"
+			retval=$?
+			if (( retval == 0 )) && [[ -z "$f_dryrun" ]]; then
+				# Files whose copy in DST differs stay in SRC, which is kept.
+				local -a clash=(${(f)"$(rsync -rlnc --out-format='%n' "$src"/ "$dst" | grep -v '/$')"})
+				if (( $#clash )); then
+					print_fn -w "Kept $src: these differ from their copies in $dst, which were not overwritten. Compare, then remove $src by hand: ${(j:, :)clash}"
+					return 1
+				fi
+				rm -r "$src"
+				retval=$?
+			fi
 		else
 			[[ -d "${dst:h}" ]] || $f_dryrun mkdir -p "${dst:h}"
 			$f_dryrun mv "$src" "$dst"
+			retval=$?
 		fi
-		retval=$?
 	## If src is a file: into DST when it's a directory, else renamed to DST
 	elif [[ -f "$src" ]]; then
 		print_fn -i "Moving $src to $dst"
-		[[ -d "$dst" || -d "${dst:h}" ]] || $f_dryrun mkdir -p "${dst:h}"
-		$f_dryrun mv "$src" "$dst"
-		retval=$?
+		local target="$dst"
+		[[ -d "$dst" ]] && target="$dst/${src:t}"
+		if [[ -e "$target" ]]; then
+			# Same rule as for directories: never overwrite what DST already has.
+			if cmp -s "$src" "$target"; then
+				$f_dryrun rm "$src"
+				retval=$?
+			else
+				print_fn -w "Kept $src: it differs from $target, which was not overwritten. Compare, then remove $src by hand"
+				return 1
+			fi
+		else
+			[[ -d "$dst" || -d "${dst:h}" ]] || $f_dryrun mkdir -p "${dst:h}"
+			$f_dryrun mv "$src" "$dst"
+			retval=$?
+		fi
 	else
 		print_fn -e "Something went wrong; '$src' not a valid file or directory"
 		retval=128
