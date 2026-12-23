@@ -6,8 +6,8 @@
 
 # --- C / C++ ---
 
-# Prerequisites
-*.d
+# Prerequisites (*.d) are kept on purpose: borg patterns also match folders, so "*.d" dropped
+# sudoers.d, pam.d, sysctl.d, systemd drop-ins and every other *.d config folder.
 
 # Object files
 *.o
