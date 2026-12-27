@@ -148,7 +148,7 @@ SSH is set up to follow the XDG Base Directory Specification, and its agent runs
 
 #### Configuration layout
 
-- `setup_ssh` (in `conf/first_init.zsh`) syncs `conf/etc/ssh/` into `/etc/ssh/`. The client drop-in `ssh_config.d/99-user.conf` points `IdentityFile` and `UserKnownHostsFile` at `${XDG_CONFIG_HOME}/ssh/` and includes `${XDG_CONFIG_HOME}/ssh/config.d/*`. The server drop-in `sshd_config.d/99-user.conf` disables password and root logins and reads keys from `.local/config/ssh/authorized_keys`.
+- `setup_ssh` (in `conf/first_init.zsh`) syncs `conf/etc/ssh/` into `/etc/ssh/`. The client drop-in `ssh_config.d/99-user.conf` points `IdentityFile` and `UserKnownHostsFile` at `${XDG_CONFIG_HOME}/ssh/` and includes `${XDG_CONFIG_HOME}/ssh/config.d/*`. The server drop-in `sshd_config.d/99-user.conf` disables password and root logins and reads keys from `.local/config/ssh/authorized_keys`, then `.ssh/authorized_keys`. The step also removes group/other write access from the folders leading to those files, since sshd ignores the keys otherwise.
 - The `ssh` extension exports `SSH_HOME=${XDG_CONFIG_HOME}/ssh`, migrates a leftover `~/.ssh` into it, and creates the `agent`, `config.d`, `control_paths`, `keys` and `known_hosts.d` subdirectories (mode `700`). `control_paths` must exist for `ControlMaster` sockets, since ssh won't create it and silently falls back to a full handshake.
 - Hosts declared in `${SSH_HOME}/config` and `config.d/*.conf` are offered as completions for `ssh`, `scp`, `rsync` and the like (wildcard patterns are skipped).
 

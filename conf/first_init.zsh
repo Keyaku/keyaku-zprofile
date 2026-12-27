@@ -83,8 +83,25 @@ function setup_zsh {
 	fi
 }
 
+# sshd (StrictModes) ignores authorized_keys when the file, or any folder from it
+# up to $HOME, is writable by group or others. Some distros (e.g. Raspberry Pi OS)
+# create ~/.config that way, which locks the user out once the keys live under it.
+function fix_ssh_modes {
+	local -a targets=(
+		"$HOME" "$HOME/.local" "$XDG_CONFIG_HOME"
+		{"$XDG_CONFIG_HOME/ssh","$HOME/.ssh"}{,/authorized_keys}
+	)
+	# `-` follows symlinks, whose own mode is always 777
+	local -aU loose=(${^targets}(N-f:g+w:) ${^targets}(N-f:o+w:))
+	(( ${#loose} )) || return 0
+	chmod go-w ${loose} \
+		&& print_fn -i "Removed group/other write access so sshd accepts your keys: ${loose} (undo with: chmod g+w)"
+}
+
 # Sets up SSH system-wide to follow XDG Base Directory Specification
 function setup_ssh {
+	fix_ssh_modes || return 1
+
 	# Set ssh_config file paths
 	local ssh_system="$ROOT"/etc/ssh
 
@@ -333,6 +350,8 @@ function setup_xdg {
 			ln -s "$HOME/.local/$dotdir" "$HOME/.$dotdir"
 		fi
 	done
+	# rsync gave ~/.local/config the mode ~/.config had
+	fix_ssh_modes || return 1
 
 	# Make XDG_CONFIG_HOME and XDG_CACHE_HOME exist outside zsh too, since
 	# /etc/zsh/zshenv only reaches processes started from zsh: logins get them
