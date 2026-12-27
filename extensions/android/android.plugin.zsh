@@ -497,6 +497,101 @@ elif (( ${+TERMUX_VERSION} )) && [[ "${TERMUX__PREFIX:P}" == "/data/data/com.ter
 		esac
 	}
 
+	function termux_claude_notify {
+		local -ra usage=(
+			"Usage: $0 [on|off|enable|disable]"
+			"Inspect or toggle Android notifications for finished Claude Code turns."
+			""
+			"  on,  enable    Add a Stop hook to Claude Code's user settings.json"
+			"  off, disable   Remove that hook"
+			"  (no arg)       Print current state"
+			""
+			"  -h, --help     Show this help"
+			""
+			"Requires jq, the termux-api package and the Termux:API app."
+		)
+		local -a o_help
+		zparseopts -D -F -K -- \
+			{h,-help}=o_help \
+		|| { >&2 print -l $usage; return 2; }
+		if (( ${#o_help} )); then >&2 print -l $usage; return 0; fi
+		check_argc $# 0 1 || { >&2 print -l $usage; return 2; }
+
+		if ! (( ${+commands[jq]} )); then
+			print_fn -e "jq is required (pkg-install jq)"
+			return 1
+		fi
+
+		local -r hook_script="${ZDOTDIR}/extensions/android/claude-notify.sh"
+		local -r settings="${${CLAUDE_CONFIG_DIR:-$HOME/.claude}:P}/settings.json"
+		# Our hook is recognised by script name, so a moved $ZDOTDIR still matches
+		local -r is_ours='(.command? // "" | contains("claude-notify.sh"))'
+		local -r strip_ours='
+			if .hooks.Stop then
+				.hooks.Stop |= (map(
+					if any(.hooks[]?; '"$is_ours"')
+					then .hooks |= map(select('"$is_ours"' | not)) | select(.hooks != [])
+					else . end))
+				| if .hooks.Stop == [] then del(.hooks.Stop) else . end
+				| if .hooks == {} then del(.hooks) else . end
+			else . end'
+
+		local current='{}'
+		[[ -s "$settings" ]] && current="$(<$settings)"
+		if ! print -r -- "$current" | jq -e 'type == "object"' &>/dev/null; then
+			print_fn -e "Not a valid JSON object, leaving it alone: ${settings}"
+			return 1
+		fi
+
+		local -r action="${1:-status}"
+		local updated
+		case "$action" in
+		status)
+			if print -r -- "$current" | jq -e "any(.hooks.Stop[]?.hooks[]?; ${is_ours})" >/dev/null; then
+				print_fn -i "Claude Code turn notifications: enabled"
+			else
+				print_fn -i "Claude Code turn notifications: disabled"
+			fi
+			return 0
+			;;
+		on|enable)
+			if ! (( ${+commands[termux-notification]} )); then
+				print_fn -e "termux-notification is required (pkg-install termux-api, plus the Termux:API app)"
+				return 1
+			fi
+			updated="$(print -r -- "$current" | jq --arg cmd "sh ${(qq)hook_script}" "${strip_ours}"'
+				| .hooks.Stop += [{hooks: [{type: "command", command: $cmd, timeout: 15, async: true}]}]')"
+			;;
+		off|disable)
+			updated="$(print -r -- "$current" | jq "${strip_ours}")"
+			;;
+		*)
+			print_fn -e "Unknown command: ${action}"
+			>&2 print -l $usage
+			return 2
+			;;
+		esac
+		if [[ -z "$updated" ]]; then
+			print_fn -e "Could not update ${settings}"
+			return 1
+		fi
+
+		# Write aside, then rename: a partial settings.json would disable all of it
+		local tmp
+		mkdir -p "${settings:h}" && tmp="$(mktemp "${settings}.XXXXXX")" || return 1
+		if ! print -r -- "$updated" >"$tmp" || ! mv -f "$tmp" "$settings"; then
+			rm -f "$tmp"
+			print_fn -e "Could not write ${settings}"
+			return 1
+		fi
+
+		if [[ "$action" == (on|enable) ]]; then
+			print_fn -s "Added a Stop hook to ${settings} (undo with '$0 off')"
+		else
+			print_fn -s "Removed the Stop hook from ${settings}"
+		fi
+	}
+
 	# Post-migration breadcrumbs left by termux_pkgmgr. Both checks are
 	# self-clearing: remove the pkglist file when done, and pacman-key --init
 	# creates the gnupg dir so this stops triggering.
