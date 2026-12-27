@@ -8,6 +8,12 @@
 _zsh_source_dir "${ZDOTDIR}/lib/core" "lib/core"
 _zsh_source_dir "${ZDOTDIR}/lib/interactive" "lib/interactive"
 
+# The scripts call jaq, which some distros don't package (e.g. Debian 13); jq takes
+# the same filters and options for everything they use.
+if (( ! ${+commands[jaq]} && ${+commands[jq]} )); then
+	function jaq { command jq "$@" }
+fi
+
 zmodload zsh/datetime
 
 function now {
