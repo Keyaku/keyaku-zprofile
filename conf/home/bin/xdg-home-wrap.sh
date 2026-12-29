@@ -52,6 +52,8 @@ ollama)
 	fi
 	;;
 pymobiledevice3) home="$data/pymobiledevice3" ;;
+# The other mega-* commands are scripts around mega-exec, which starts the server.
+mega-cmd|mega-cmd-server|mega-exec) home="$data/megaCmd" ;;
 cloudflared)
 	home="$data/cloudflared"
 	# It logs in through xdg-open, and a browser needs the real HOME: the xdg-open
