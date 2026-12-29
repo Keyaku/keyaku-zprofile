@@ -20,7 +20,7 @@ fi
 unset vname vpath vurl vbranch
 if (( ${#missing_vendor} )); then
 	if [[ "$ZPROFILE_REPO" == "${ZDOTDIR:A}" ]]; then
-		zupdate --submodules
+		_zupdate_missing $missing_vendor
 	else
 		# A shared ZDOTDIR (root's) must not clone into the owner's repo
 		print_fn -w "Vendored repos missing in $ZPROFILE_REPO (${missing_vendor}); run 'zupdate --submodules' there as its owner."

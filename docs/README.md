@@ -138,6 +138,20 @@ Two functions, meant for `user/settings.zsh`, set what loads with the same synta
 
 Run either with no arguments to list everything and whether it's on. Both just set zstyles (`':zprofile:extensions:<name>' enabled` and `':zprofile:submodules:<name>' enabled`), so setting those directly works too.
 
+#### Automatic updates
+
+Once a day, a shell checks for updates to this repo and the vendored ones in the background, after its first prompt, so startup never waits for it. The next shell starts with the update in place, and a line for each updated repo shows up before a later prompt. Change it with these zstyles in `user/settings.zsh`:
+
+| Context | Style | Values (default first) |
+|---|---|---|
+| `':zprofile:update:auto'` | `mode` | `background`, `foreground` (update before the shell loads), `prompt` (ask), `reminder`, `disabled` |
+| `':zprofile:update:auto'` | `targets` | `all`, or any of `repo`, `submodules` and a vendored repo's name |
+| `':zprofile:update:auto'` | `frequency` | days between checks: `1`; `0` checks in every new shell |
+| `':zprofile:update:auto'` | `output` | `summary` (what was updated), `full` (also what changed in each repo), `silent` (nothing) |
+| `':zprofile:update:manual'` | `output` | the same, for `zupdate` run by hand; its `-v` and `-q` go up and down from it |
+
+`output` covers every repo, so a silent update prints nothing about _Oh-My-ZSH_ either. In `prompt` and `reminder` modes the question or reminder itself still shows; `output` applies to the update that follows. Updates only ever fast-forward: a repo with diverged commits or conflicting local changes is left alone, and you're told. Without a network, or with one that doesn't answer, `foreground` mode waits 5 seconds at most, once: retries run in the background, hourly, until one works. The other modes never wait. Git's own messages from the last run are in `$ZSH_CACHE_HOME/autoupdate/`.
+
 #### OMZ configuration, plugins, themes
 
 The defaults from OMZ's `.zshrc` template are set in `zstages/rc/21-omz-config.zsh`, including the plugins and the theme. Adjust them from `user/rc/22-*.zsh`, or replace the file entirely with your own `user/rc/21-omz-config.zsh`.
