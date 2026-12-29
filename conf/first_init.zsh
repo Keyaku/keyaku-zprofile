@@ -353,6 +353,17 @@ function setup_xdg {
 	# rsync gave ~/.local/config the mode ~/.config had
 	fix_ssh_modes || return 1
 
+	# Units of the systemd user manager that use gpg (e.g. to sign commits) need
+	# GNUPGHOME too. Set per user, not in pam_env or /etc/systemd: gpg fails when
+	# the directory it names doesn't exist, as for root and service accounts.
+	local -r gnupg_home="${XDG_DATA_HOME:-$HOME/.local/share}/gnupg"
+	local -r gnupg_conf="${XDG_CONFIG_HOME:-$HOME/.local/config}/systemd/user.conf.d/gnupg.conf"
+	if [[ -d "$gnupg_home" && ! -e "$gnupg_conf" ]] && has_systemd; then
+		mkdir -p "${gnupg_conf:h}"
+		print -l -- '[Manager]' "ManagerEnvironment=\"GNUPGHOME=${gnupg_home/#$HOME/%h}\"" > "$gnupg_conf"
+		print_fn -i "Set GNUPGHOME for systemd user units in $gnupg_conf, from the next login or 'systemctl --user daemon-reload' (delete it to undo)"
+	fi
+
 	# Make XDG_CONFIG_HOME and XDG_CACHE_HOME exist outside zsh too, since
 	# /etc/zsh/zshenv only reaches processes started from zsh: logins get them
 	# from pam_env (per user, through @{HOME}), and commands run as root through
