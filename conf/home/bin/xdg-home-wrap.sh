@@ -21,6 +21,8 @@ android="${ANDROID_ROOT:-$data/android}"
 name="${0##*/}"
 fallback=""
 home=""
+# What `ollama launch` can start; keep in sync with the case below.
+agents="claude codex opencode pi droid copilot cline qwen kimi"
 
 # Tool -> fake HOME. Each tool then writes <fake HOME>/.<its dotdir>.
 case "$name" in
@@ -33,7 +35,22 @@ emulator)
 	home="$android"
 	fallback="${ANDROID_HOME:-$android/sdk}/emulator/emulator"
 	;;
-ollama) home="$data/ollama" ;;
+ollama)
+	home="$data/ollama"
+	# `ollama launch` (and the menu a bare `ollama` shows) starts coding agents, which
+	# need the real HOME: it finds them as links to this script, which puts it back.
+	# Only installed ones are linked, since ollama offers to install what it can't find.
+	if [ "${1:-launch}" = launch ]; then
+		shims="$home/launch-shims"
+		self=$(readlink -f "$0")
+		mkdir -p "$shims"
+		for t in $agents; do
+			if command -v "$t" >/dev/null; then ln -sfn "$self" "$shims/$t"; else rm -f "$shims/$t"; fi
+		done
+		export XDG_HOME_WRAP_REAL="${XDG_HOME_WRAP_REAL:-$HOME}"
+		PATH="$shims:$PATH"
+	fi
+	;;
 pymobiledevice3) home="$data/pymobiledevice3" ;;
 cloudflared)
 	home="$data/cloudflared"
@@ -42,7 +59,11 @@ cloudflared)
 	export XDG_HOME_WRAP_REAL="${XDG_HOME_WRAP_REAL:-$HOME}"
 	PATH="$(dirname "$(readlink -f "$0")")/xdg-home-wrap.d:$PATH"
 	;;
-xdg-open) home="${XDG_HOME_WRAP_REAL:-$HOME}" ;;
+xdg-open|claude|codex|opencode|pi|droid|copilot|cline|qwen|kimi)
+	home="${XDG_HOME_WRAP_REAL:-$HOME}"
+	unset XDG_HOME_WRAP_REAL
+	PATH="${PATH#"${0%/*}:"}"
+	;;
 npm|npx)
 	# The npmrc refers to these, so they must be set.
 	export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
