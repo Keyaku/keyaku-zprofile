@@ -1,0 +1,40 @@
+#compdef steam-app
+
+# steam-app comes from extensions/steam, which provides the _steam_* helpers too
+
+_steam-app_apps() {
+	local -a roots libs absent apps app described
+	local -A boxes
+	local rec
+	_steam_find_roots && _steam_find_libs && _steam_find_apps || return 1
+	for rec in "${apps[@]}"; do
+		app=("${(@ps:\t:)rec}")
+		described+=("$app[1]:$app[2]")
+	done
+	_describe -t apps 'app' described
+}
+
+local curcontext="$curcontext" state line
+typeset -A opt_args
+local -a cmds=(
+	'list:list installed games'
+	'search:list installed games by name'
+	'info:print everything known about an app'
+	'id:print its app ID'
+	'path:print its install folder'
+	'library:print the library folder it is installed in'
+	'data:print its Proton data folder'
+	'proton:print the folder of the Proton it last ran with'
+)
+
+_arguments -C -s -S \
+	'(- *)'{-h,--help}'[show help and the Steam installations found]' \
+	'(-a --all)'{-a,--all}'[list, search: include Proton, runtimes and unfinished installs]' \
+	'(-j --json)'{-j,--json}'[list, search, info: print JSON]' \
+	'1:command:->cmd' \
+	'*:app:->app'
+
+case $state in
+cmd ) _describe -t commands 'command' cmds ;;
+app ) [[ "$line[1]" == (list|search) ]] && _message 'part of a name' || _steam-app_apps ;;
+esac

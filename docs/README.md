@@ -156,6 +156,19 @@ Once a day, a shell checks for updates to this repo and the vendored ones in the
 
 The defaults from OMZ's `.zshrc` template are set in `zstages/rc/21-omz-config.zsh`, including the plugins and the theme. Adjust them from `user/rc/22-*.zsh`, or replace the file entirely with your own `user/rc/21-omz-config.zsh`.
 
+### Steam
+
+With any kind of Steam installed, the `steam` extension provides `steam-app`, which lists installed games and finds what belongs to them:
+
+```shell
+steam-app list                  # installed games; -a adds Proton and runtimes, -j prints JSON
+steam-app search final fantasy  # by name; upper or lower case doesn't matter
+steam-app info 'system shock'   # everything known about one, by name or app ID
+steam-app data 482400           # one thing, for scripts: id, path, library, data or proton
+```
+
+It looks through every library of every installation it finds: regular (also when launched through `steam-xdg-wrap.zsh`), Flatpak, Snap, and AppImages with a portable `.home` folder or an AM/AppMan sandbox (`$SANDBOXDIR`). `steam-app --help` shows which ones it found. For a Steam kept anywhere else, or to use a single installation, set `STEAM_LIBRARY` to its folder (the one containing `steamapps`).
+
 ### SSH
 
 SSH is set up to follow the XDG Base Directory Specification, and its agent runs as a systemd user service.
