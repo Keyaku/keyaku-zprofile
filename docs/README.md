@@ -1,16 +1,16 @@
 # Keyaku's ZDOTDIR configuration
 
-A whole set of profile and utilities to improve my daily use of ZSH.
+A whole set of profile and utilities to improve my daily use of zsh.
 
 ## Description
 
-**NOTE**: This is an environment for **ZSH** _only_. **Do _not_ attempt** to use this with `bash`, `fish` or any other shell.
+**NOTE**: This is an environment for **zsh** _only_. **Do _not_ attempt** to use this with `bash`, `fish` or any other shell.
 
 ### Summary
 
 This is a comprehensive list of profile files, loaded at boot, login or interactive shell, filled with auxiliary functions and lifesavers.
 Currently, it's not meant to replace anyone's current profile configuration, although it is going to be the case as soon as I make it flexible to anybody who wishes to make use of the myriad of functions I wrote.
-If any of the functions I introduce is already reproducible via some POSIX shell or ZSH substitution, sometimes even more elegantly or better in performance,
+If any of the functions I introduce is already reproducible via some POSIX shell or zsh substitution, sometimes even more elegantly or better in performance,
 it's very likely that I am not aware of it, or haven't yet updated the function to reflect that.
 
 I'm always willing to learn new tricks; I just haven't researched them all.
@@ -33,7 +33,7 @@ For more info on each entry, I personally use [xdg-ninja](https://github.com/b3n
 
 This repo contains the fundamental profile files which allow me to use my Unix/Linux system with as little hassle as possible, and even start a fresh system install with a minimum of effort.  
 It's structured as follows:
-1. [ZSH startup profiles](https://wiki.archlinux.org/title/Zsh#Startup/Shutdown_files) under `$ZDOTDIR/`, sorted in order which they are loaded:
+1. [zsh startup profiles](https://wiki.archlinux.org/title/Zsh#Startup/Shutdown_files) under `$ZDOTDIR/`, sorted in order which they are loaded:
 	1. `.zshenv` - Used for setting user's environment variables; it should not contain commands that produce output or assume the shell is attached to a TTY. When this file exists it will **_always_** be read.
 		1. Defines `_zsh_source_file()` and `_zsh_source_dir()` functions to easily source through files, with benchmarking measurements (only if `$ZSH_PROFILE_BENCHMARK` is set).
 		2. Loads every `.zsh` file in `lib/core/`.
@@ -53,7 +53,7 @@ It's structured as follows:
 	* Completion files (`_*`) are not loaded or considered, avoiding `fpath` pollution.
 	* They follow the same naming schemes and structure as `plugins`, including the `.plugin.zsh` filename extension.
 	* A few extensions also provision host state on first load. For example, `ssh-agent` symlinks its user unit from `conf/home/systemd/user/ssh-agent.service` into `${XDG_CONFIG_HOME}/systemd/user/` (the repo copy is the source of truth, so the unit travels and self-heals across machines) and exports `SSH_AUTH_SOCK` from the agent's deterministic socket. The unit itself publishes `SSH_AUTH_SOCK` into the systemd/D-Bus session environment so graphical and Flatpak apps inherit it, while the extension covers shells that don't descend from the session manager (TTY logins, `--host` shells).
-3. Zsh completions for `lib/` functions under `completions/`, and for the standalone scripts in `conf/` under `completions/scripts/`. One `_<funcname>` file per public function, prepended to `$fpath` before `compinit` runs. Drift between `lib/` and `completions/` is checked by `conf/check-completions.zsh` (invoked by `zupdate` and by the pre-commit hook at `conf/hooks/pre-commit`); `completions/.skip` lists intentionally uncompleted functions.
+3. zsh completions for `lib/` functions under `completions/`, and for the standalone scripts in `conf/` under `completions/scripts/`. One `_<funcname>` file per public function, prepended to `$fpath` before `compinit` runs. Drift between `lib/` and `completions/` is checked by `conf/check-completions.zsh` (invoked by `zupdate` and by the pre-commit hook at `conf/hooks/pre-commit`); `completions/.skip` lists intentionally uncompleted functions.
 4. Your own functions, plugins and themes under `custom/functions/`, `custom/plugins/` and `custom/themes/` (empty by default).
 5. Shared helpers for standalone scripts under `lib/script/`, sourced by the scripts themselves rather than at startup.
 6. Setup and support files under `conf/`: the setup scripts (`install.zsh`, `first_init.zsh`), standalone scripts (`home/bin/` for ones you put on `PATH`, `tools/` for one-shot provisioners), system and home config files (`etc/`, `home/`), Syncthing rules, git hooks and the `user/` template.
@@ -62,11 +62,11 @@ It's structured as follows:
 
 ### Dependencies
 
-_Oh-My-ZSH_, _powerlevel10k_ and _zsh-syntax-highlighting_ are vendored repos, enabled and loaded by default. They're listed in `conf/vendor.tsv` and live under `vendor/` as plain shallow clones, gitignored rather than git submodules, so updating them never shows up as a change in this repo (or as `!N` in the prompt). The first shell clones any that are missing, and `zupdate --submodules` updates them to the latest commit of their branch, skipping one whose tracked files you changed. Each can be turned off with `zsubmod --off <name>` in `user/settings.zsh` (see [Customization](#customization)); a disabled one is neither fetched nor loaded.
+_Oh My Zsh_, _powerlevel10k_ and _zsh-syntax-highlighting_ are vendored repos, enabled and loaded by default. They're listed in `conf/vendor.tsv` and live under `vendor/` as plain shallow clones, gitignored rather than git submodules, so updating them never shows up as a change in this repo (or as `!N` in the prompt). The first shell clones any that are missing, and `zupdate --submodules` updates them to the latest commit of their branch, skipping one whose tracked files you changed. Each can be turned off with `zsubmod --off <name>` in `user/settings.zsh` (see [Customization](#customization)); a disabled one is neither fetched nor loaded.
 
-Turning off any of them is fully supported. Without _Oh-My-ZSH_ you get plain zsh: the environment still sets up `fpath`, runs `compinit` and loads plugins from `custom/plugins/`, but nothing replaces OMZ's own settings, plugins or themes.
+Turning off any of them is fully supported. Without _Oh My Zsh_ you get plain zsh: the environment still sets up `fpath`, runs `compinit` and loads plugins from `custom/plugins/`, but nothing replaces OMZ's own settings, plugins or themes.
 
-#### Oh-My-ZSH
+#### Oh My Zsh
 
 This addon is loaded at the usual `zshrc` stage after disabling auto-updates and having gone through any user configuration, in file `zstages/rc/25-omz-load.zsh`.
 Everything around it works without it: `24-fpath.zsh` finds plugins and builds `fpath`, `26-compinit.zsh` runs `compinit` when OMZ didn't, and `27-plugins-load.zsh` loads the plugins. That loader replaces OMZ's own; it's optimized as much as possible and avoids `fpath` pollution, guaranteeing faster load times than OMZ (based on current tests).
@@ -150,7 +150,7 @@ Once a day, a shell checks for updates to this repo and the vendored ones in the
 | `':zprofile:update:auto'` | `output` | `summary` (what was updated), `full` (also what changed in each repo), `silent` (nothing) |
 | `':zprofile:update:manual'` | `output` | the same, for `zupdate` run by hand; its `-v` and `-q` go up and down from it |
 
-`output` covers every repo, so a silent update prints nothing about _Oh-My-ZSH_ either. In `prompt` and `reminder` modes the question or reminder itself still shows; `output` applies to the update that follows. Updates only ever fast-forward: a repo with diverged commits or conflicting local changes is left alone, and you're told. Without a network, or with one that doesn't answer, `foreground` mode waits 5 seconds at most, once: retries run in the background, hourly, until one works. The other modes never wait. Git's own messages from the last run are in `$ZSH_CACHE_HOME/autoupdate/`.
+`output` covers every repo, so a silent update prints nothing about _Oh My Zsh_ either. In `prompt` and `reminder` modes the question or reminder itself still shows; `output` applies to the update that follows. Updates only ever fast-forward: a repo with diverged commits or conflicting local changes is left alone, and you're told. Without a network, or with one that doesn't answer, `foreground` mode waits 5 seconds at most, once: retries run in the background, hourly, until one works. The other modes never wait. Git's own messages from the last run are in `$ZSH_CACHE_HOME/autoupdate/`.
 
 #### OMZ configuration, plugins, themes
 

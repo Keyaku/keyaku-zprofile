@@ -1,5 +1,5 @@
 ##############################################
-### ZSH helpers
+### zsh helpers
 ##############################################
 
 # Assign a value to a named variable
@@ -13,7 +13,7 @@ function assign {
 		return 1
 	fi
 
-	# Magic ZSH expansion
+	# Magic zsh expansion
 	: ${(P)1::=${2}}
 }
 
@@ -120,7 +120,7 @@ function addpath {
 
 	local -a added_paths=(${@:|path}(N/))
 
-	# Add new paths using ZSH expansion trickery
+	# Add new paths using zsh expansion trickery
 	(( ${#added_paths} )) && {
 		local -i numpaths=${#path}
 		if (( $mode )); then
@@ -137,7 +137,7 @@ function rmpath {
 	local -a removal=("$@")
 	local -a tmp=(${path})
 
-	# Use ZSH array filtering with parameter expansion
+	# Use zsh array filtering with parameter expansion
 	path=(${path:|removal})
 
 	# return true if at least one argument removed

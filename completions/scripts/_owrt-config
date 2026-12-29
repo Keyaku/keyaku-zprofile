@@ -1,6 +1,6 @@
 #compdef owrt-config owrt-config.zsh
 
-# Zsh completion for owrt-config.zsh
+# zsh completion for owrt-config.zsh
 # Drop into $fpath (e.g. add 'owrt-config' to $plugins so this dir gets fpath'd).
 
 local curcontext="$curcontext" state state_descr line

@@ -1,8 +1,8 @@
 ##############################################################################
-# Oh-My-ZSH load file
+# Oh My Zsh load file
 ##############################################################################
 
-# Check for Oh-My-ZSH; stop processing if not found
+# Check for Oh My Zsh; stop processing if not found
 [[ -n "$ZSH" && -f "${ZSH}/oh-my-zsh.sh" ]] || return
 
 # Save plugins array and clear it so omz skips plugin loading; our own loader

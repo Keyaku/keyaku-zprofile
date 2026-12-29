@@ -1,5 +1,5 @@
 ##############################################################################
-# fpath and plugin discovery (with or without Oh-My-Zsh)
+# fpath and plugin discovery (with or without Oh My Zsh)
 ##############################################################################
 # Runs before compinit (OMZ's in 25-omz-load.zsh or ours in 26-compinit.zsh), so
 # every completion directory must be in place by now. The plugin files found

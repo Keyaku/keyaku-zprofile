@@ -1,6 +1,6 @@
 #compdef borg-target borg-target.zsh
 
-# Zsh completion for borg-target.zsh
+# zsh completion for borg-target.zsh
 # Drop into $fpath (e.g. add 'borg-target' to $plugins so this dir gets fpath'd).
 
 local curcontext="$curcontext" state line

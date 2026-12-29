@@ -91,7 +91,7 @@ function file_contents_in {
 function fastcmp {
 	local content1 content2
 
-	# Read files directly into memory using ZSH builtins
+	# Read files directly into memory using zsh builtins
 	# Limit file read size to 1MB. Anything above will be truncated
 	{ sysread -s 1048576 content1 < "$1"; } 2>/dev/null || return 2
 	{ sysread -s 1048576 content2 < "$2"; } 2>/dev/null || return 2

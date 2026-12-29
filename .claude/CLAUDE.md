@@ -2,12 +2,12 @@
 
 # keyaku-zprofile — ZDOTDIR Configuration
 
-A personal ZSH environment managed as `$ZDOTDIR` (typically `$XDG_CONFIG_HOME/zsh`). This is **ZSH only** — never bash/fish/sh.
+A personal zsh environment managed as `$ZDOTDIR` (typically `$XDG_CONFIG_HOME/zsh`). This is **zsh only** — never bash/fish/sh.
 
 ## Repository Layout
 
 ```
-.zshenv / .zprofile / .zshrc / .zlogin / .zlogout   # ZSH startup files (entry points)
+.zshenv / .zprofile / .zshrc / .zlogin / .zlogout   # zsh startup files (entry points)
 lib/core/         # Fundamental utilities, loaded in .zshenv for every shell
 lib/interactive/  # Interactive-shell helpers, loaded in .zshrc
 lib/login/        # Login-shell helpers
@@ -18,7 +18,7 @@ zstages/profile/  # Loaded by .zprofile
 zstages/rc/       # Loaded by .zshrc (OMZ loaded at 25-omz-load.zsh)
 zstages/login/    # Loaded by .zlogin
 extensions/       # Own plugins (unconditionally sourced but self-guard via command checks)
-completions/      # Zsh `_<funcname>` completions for lib/ functions (prepended to $fpath)
+completions/      # zsh `_<funcname>` completions for lib/ functions (prepended to $fpath)
 completions/scripts/  # Completions for the standalone scripts in conf/home/bin/ and conf/tools/
 custom/           # User plugins/themes/functions (only .gitkeeps and the p10k symlink are tracked)
 user/             # The user's own overlay (gitignored; template conf/user.example/):
@@ -42,7 +42,7 @@ Numbers in filenames control load order within each stage (lower = earlier).
 - `check_argc` — validates argument counts; call at the top of functions.
 - `is_sourced` / `is_sourced_by` — check if a file is being sourced and by which profile.
 - `whatami` — detects OS/distro (Linux, macOS, Android, WSL, Arch, etc.) with caching.
-- `addpath` / `rmpath` / `haspath` — manipulate `$path` (ZSH array tied to `$PATH`).
+- `addpath` / `rmpath` / `haspath` — manipulate `$path` (zsh array tied to `$PATH`).
 - `addvar` / `rmvar` / `hasvar` — manipulate colon-delimited env vars.
 - `command-has` — check for command/function/alias existence with `-a` (AND) / `-o` (OR).
 - `whatami` lists `ID` plus every `ID_LIKE` entry of `/etc/os-release`, so `whatami Arch` is also true on Arch-based distros.
@@ -72,7 +72,7 @@ Each extension in `extensions/` starts with guard lines that `return` early if t
 No silent side effects outside a tool's own XDG dir (plain `mkdir` of that dir is fine): moving data, linking, editing other apps' files or enabling units must print one `print_fn -i` line when it actually happens, saying what changed and how to undo it. System files (`/etc`) are never edited from an extension; that belongs in a `first_init.zsh` step that asks. Relocating a stray `~/.foo` uses `xdg-migrate -e VAR ~/.foo "$VAR"` (or `-a` when there's no variable): it moves only in interactive shells, unsets `VAR` while the data isn't in place yet so the tool keeps its default, and warns from the 3rd time the same path is migrated (counts in `$ZSH_CACHE_HOME/xdg-migrate/`), since that means something keeps recreating it.
 
 ### Regex
-Use **POSIX ERE** patterns, not PCRE. Termux (Android) `zsh` builds without PCRE support, so patterns like `\d`, `\s`, `\w` will fail with "trailing backslash" or similar errors. Use `[[:digit:]]`, `[[:space:]]`, `[[:alnum:]]` etc. instead. ZSH glob-style patterns (`<->` for integers, `(#b)` groups) are fine in their appropriate contexts.
+Use **POSIX ERE** patterns, not PCRE. Termux (Android) `zsh` builds without PCRE support, so patterns like `\d`, `\s`, `\w` will fail with "trailing backslash" or similar errors. Use `[[:digit:]]`, `[[:space:]]`, `[[:alnum:]]` etc. instead. zsh glob-style patterns (`<->` for integers, `(#b)` groups) are fine in their appropriate contexts.
 
 ### Style
 - Tabs for indentation (not spaces).

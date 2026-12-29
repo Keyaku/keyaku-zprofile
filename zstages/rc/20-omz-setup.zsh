@@ -1,8 +1,8 @@
 ##############################################################################
-# Oh-My-ZSH pre-load configuration file
+# Oh My Zsh pre-load configuration file
 ##############################################################################
 
-# Check for Oh-My-ZSH; stop processing if disabled or not found. $ZSH is what
+# Check for Oh My Zsh; stop processing if disabled or not found. $ZSH is what
 # later stages test for OMZ, so drop one inherited from a parent shell.
 if ! _zsubmodule_enabled ohmyzsh || [[ ! -f "$ZDOTDIR/vendor/ohmyzsh/oh-my-zsh.sh" ]]; then
 	unset ZSH

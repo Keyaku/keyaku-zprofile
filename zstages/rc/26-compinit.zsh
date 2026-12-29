@@ -1,5 +1,5 @@
 ##############################################################################
-# compinit when Oh-My-Zsh didn't run it
+# compinit when Oh My Zsh didn't run it
 ##############################################################################
 # With OMZ loaded (25-omz-load.zsh), `compdef` exists already and this no-ops.
 # Otherwise initialise completion on the fpath set by 24-fpath.zsh. Root skips

@@ -1,5 +1,5 @@
 #######################################
-### ZSH profile
+### zsh profile
 #######################################
 
 export ZDOTDIR="$XDG_CONFIG_HOME/zsh"

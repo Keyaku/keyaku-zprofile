@@ -1,5 +1,5 @@
 ##############################################################################
-# Plugin loader (with or without Oh-My-Zsh)
+# Plugin loader (with or without Oh My Zsh)
 ##############################################################################
 # Sources the plugin files found by 24-fpath.zsh, after compinit. A plugin's
 # aliases are dropped when `zstyle ':omz:plugins:<name>' aliases 0` is set.
