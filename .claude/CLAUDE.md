@@ -48,7 +48,10 @@ Numbers in filenames control load order within each stage (lower = earlier).
 - `whatami` lists `ID` plus every `ID_LIKE` entry of `/etc/os-release`, so `whatami Arch` is also true on Arch-based distros.
 
 ### Installing packages (lib/interactive/packages.zsh)
-`pkg-install [-n] [-y] [-u] PKG...` installs through the system's package manager, detected by binary (`pkg` on Termux, then pacman, apt-get, dnf, zypper, apk, xbps-install, brew), never by distro name. It skips installed packages, uses sudo where needed, and maps names that differ per manager through `conf/packages.tsv` ("=" same name, "-" unavailable). Setup steps use it instead of calling a package manager directly; extensions never install packages.
+`pkg-install [-n] [-y] [-u] [-m] PKG...` installs through the system's package manager, detected by binary (`pkg` on Termux, then pacman, apt-get, dnf, zypper, apk, xbps-install, brew), never by distro name. It skips installed packages, uses sudo where needed, and maps names that differ per manager through `conf/packages.tsv` ("=" same name, "-" unavailable). Setup steps use it instead of calling a package manager directly; extensions never install packages.
+
+### Setup steps (conf/first_init.zsh)
+Every step `NAME` needs a `plan_NAME` next to it, which inspects the system without changing it, asking anything or needing a sudo password (`can_sudo` guards root-only checks), and sets `PLAN` (one line per pending change; empty means already set up), `PLAN_SKIP` (why the step doesn't apply here), `PLAN_DEFAULT` (`n` for anything risky or opt-in) and `PLAN_NOTES` (warnings). `main` builds the question from it and asks nothing when there's nothing to do, so steps don't ask again; the ones in `SELF_PROMPTING` ask their own questions instead. Keep lists of files, tools or packages in `PLAN`, never in `FN_DESCRIPTIONS`. Share the check between plan and step through a helper instead of writing it twice. `has_desktop`, `has_kde`, `is_steamos` and `is_image_based` cover headless, non-KDE, SteamOS-like and image-based systems.
 
 ### Script helpers (lib/script/)
 Sourced à la carte by standalone scripts under [conf/home/bin/](conf/home/bin/) — never by `.zshenv`/`.zshrc`/zstages. After the script does its `$0` plugin-standard dance and sets `THIS` / `THIS_NAME`, it sources whichever of these it needs:
@@ -75,6 +78,7 @@ No silent side effects outside a tool's own XDG dir (plain `mkdir` of that dir i
 Use **POSIX ERE** patterns, not PCRE. Termux (Android) `zsh` builds without PCRE support, so patterns like `\d`, `\s`, `\w` will fail with "trailing backslash" or similar errors. Use `[[:digit:]]`, `[[:space:]]`, `[[:alnum:]]` etc. instead. zsh glob-style patterns (`<->` for integers, `(#b)` groups) are fine in their appropriate contexts.
 
 ### Style
+- Write the shell's name as `zsh`, lowercase everywhere, also at the start of a sentence; the framework is `Oh My Zsh`.
 - Tabs for indentation (not spaces).
 - `zparseopts -D -F -K` for option parsing in every function that accepts flags.
 - Usage arrays named `usage`, printed with `>&2 print -l $usage`.

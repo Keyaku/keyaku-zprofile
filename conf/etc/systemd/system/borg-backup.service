@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 ExecStart=/usr/local/bin/borg-backup.zsh
-Environment=SUDO_USER=antion
+Environment=SUDO_USER=@USER@
 LoadCredentialEncrypted=borg-passphrase:/etc/credstore.encrypted/borg-passphrase.cred
 # Give it plenty of time to finish
 TimeoutStartSec=infinity

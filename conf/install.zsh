@@ -2,7 +2,8 @@
 #
 # One-line installer for keyaku-zprofile:
 #   zsh -c "$(curl -fsSL https://raw.githubusercontent.com/Keyaku/keyaku-zprofile/main/conf/install.zsh)"
-# Extra arguments go to first_init.zsh, e.g. to answer yes to every step:
+# Extra arguments go to first_init.zsh, e.g. to run every step
+# whose default answer is yes without asking:
 #   zsh -c "$(curl -fsSL …/conf/install.zsh)" install -y
 #
 # Clones the repo into ~/.local/config/zsh (the path first_init.zsh expects) and
@@ -23,11 +24,12 @@ function die { msg "$*"; exit 1 }
 
 if ! (( ${+commands[git]} )); then
 	local hint="your package manager"
-	(( ${+commands[pkg]} )) && hint="'pkg install git'"
 	(( ${+commands[pacman]} )) && hint="'sudo pacman -S git'"
 	(( ${+commands[apt-get]} )) && hint="'sudo apt-get install git'"
 	(( ${+commands[dnf]} )) && hint="'sudo dnf install git'"
 	(( ${+commands[brew]} )) && hint="'brew install git'"
+	# Termux has apt-get and pacman too, but pkg is its own
+	(( ${+commands[pkg]} )) && hint="'pkg install git'"
 	die "git is required; install it with $hint and run this again."
 fi
 

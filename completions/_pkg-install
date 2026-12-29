@@ -10,5 +10,6 @@ _arguments -s -S \
 	'(-n --dry-run)'{-n,--dry-run}'[print the commands instead of running them]' \
 	'(-y --yes)'{-y,--yes}'[do not ask the package manager for confirmation]' \
 	'(-u --upgrade)'{-u,--upgrade}'[refresh and upgrade the system first]' \
+	'(-m --missing)'{-m,--missing}'[print the packages not installed yet]' \
 	'(- *)'{-w,--which}'[print the detected package manager]' \
 	'*:package:compadd -a names'

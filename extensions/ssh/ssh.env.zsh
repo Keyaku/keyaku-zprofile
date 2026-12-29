@@ -17,5 +17,5 @@ local -a _ssh_dirs=(agent config.d control_paths keys known_hosts.d)
 local -a _ssh_want=(${SSH_HOME}/${^_ssh_dirs})
 local -a _ssh_have=(${SSH_HOME}/${^_ssh_dirs}(N/))
 local -a _ssh_mk=(${_ssh_want:|_ssh_have})
-(( $#_ssh_mk )) && mkdir -m 700 $_ssh_mk
+(( $#_ssh_mk )) && mkdir -p -m 700 $SSH_HOME $_ssh_mk
 unset _ssh_dirs _ssh_want _ssh_have _ssh_mk

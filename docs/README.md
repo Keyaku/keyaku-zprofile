@@ -97,7 +97,7 @@ With `zsh` and `git` installed, run:
 ```shell
 zsh -c "$(curl -fsSL https://raw.githubusercontent.com/Keyaku/keyaku-zprofile/main/conf/install.zsh)"
 ```
-It clones this repository into `$HOME/.local/config/zsh`, offers to make zsh your login shell, and runs the setup script `conf/first_init.zsh`. Arguments after the command go to the setup script, e.g. `zsh -c "$(curl …)" install -y` answers yes to every step. Running it again on an existing clone skips the clone.
+It clones this repository into `$HOME/.local/config/zsh`, offers to make zsh your login shell, and runs the setup script `conf/first_init.zsh`. Arguments after the command go to the setup script, e.g. `zsh -c "$(curl …)" install -y` runs every step whose default answer is yes. Running it again on an existing clone skips the clone.
 
 To do it by hand instead:
 1. Clone this repository into `$HOME/.local/config/zsh`:
@@ -110,10 +110,10 @@ zsh "$HOME/.local/config/zsh/conf/first_init.zsh"
 ```
 
 Then:
-1. Answer the script's prompts: it asks before each step (pass `-y` to run them all). The first step installs the base packages with your system's package manager (pacman, apt, dnf, zypper, apk, xbps, Homebrew or Termux's pkg) through `pkg-install`. Make sure it sets up everything correctly. It'll keep track of every substep in the file `conf/.first_init`.
+1. Answer the script's prompts: before each step it lists exactly what that step would change, and it skips steps that are already set up or don't apply to your system (e.g. the desktop ones on a headless server). Pass `-y` to run every step whose default answer is yes without asking; the riskier ones, like sharing the environment with root or wrapping Steam on SteamOS, default to no and only run when you say so or name them. The first step installs the base packages with your system's package manager (pacman, apt, dnf, zypper, apk, xbps, Homebrew or Termux's pkg) through `pkg-install`. Make sure it sets up everything correctly. It'll keep track of every substep in the file `conf/.first_init`.
 2. Log out and log back in.
 
-To run single steps later, name them: `zsh conf/first_init.zsh setup_root` runs only that step without asking first, and leaves `conf/.first_init` as it is. `--list` shows the steps available on your system.
+To run single steps later, name them: `zsh conf/first_init.zsh setup_root` runs only that step without asking first, and leaves `conf/.first_init` as it is. `--list` shows the steps for your system and what each one would still change.
 
 
 ### Customization
@@ -199,7 +199,7 @@ The setup script's `setup_syncthing` step registers the folders this setup defin
 
 All three also skip backups, temporary and editor files, logs, shell histories, conflict copies and desktop metadata. Keep SSH private keys in `$SSH_HOME/keys/`; the step warns about any it finds elsewhere.
 
-Syncthing never syncs `.stignore` itself, so the step writes the shared rules (from `conf/syncthing/`) into a `.stglobalignore` that does sync, and a `.stignore` that includes it, followed by any rules only that machine needs. Rules from an existing `.stignore` that the shared ones don't cover are kept as machine-local. It works with a native `syncthing` or the SyncThingy Flatpak, and it doesn't pair devices or share folders with them; do that in the Syncthing GUI. Other configuration (terminal emulators, desktop settings) is out of scope for a zsh setup.
+Syncthing never syncs `.stignore` itself, so the step writes the shared rules (from `conf/syncthing/`) into a `.stglobalignore` that does sync, and a `.stignore` that includes it, followed by any rules only that machine needs. Rules from an existing `.stignore` that the shared ones don't cover are kept as machine-local. It works with a native `syncthing` or the SyncThingy Flatpak, and it doesn't pair devices or share folders with them; do that in the Syncthing GUI. Other configuration (terminal emulators, desktop settings) is out of scope for a zsh setup. A folder that is already a git working copy is left out, since something else syncs it.
 
 ### Tasks
 

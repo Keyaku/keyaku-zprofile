@@ -1,6 +1,6 @@
 # ssh plugin (custom)
 
-A rewrite of ohmyzsh's ssh plugin, adapted to use a different location for `.ssh`
+A rewrite of Oh My Zsh's ssh plugin, adapted to use a different location for `.ssh`
 
 To use it, add `ssh` to the plugins array in your zshrc file:
 

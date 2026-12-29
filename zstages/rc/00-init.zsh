@@ -1,7 +1,7 @@
 # ============================================================================
 # First-time initialization check
 # ============================================================================
-if (( $UID >= 1000 )) && { [[ ! -f "$ZDOTDIR/conf/.first_init" ]] || (( 1 != $(<"$ZDOTDIR/conf/.first_init") )) }; then
+if (( $UID >= 1000 )) && [[ "${ZSH_ARGZERO:t}" != first_init.zsh ]] && { [[ ! -f "$ZDOTDIR/conf/.first_init" ]] || (( 1 != $(<"$ZDOTDIR/conf/.first_init") )) }; then
 	print -u2 "Warning: The zsh profile was not initialized. Run the following command to ensure everything works as expected:"
 	printf "\t%s\n" "zsh "$ZDOTDIR"/conf/first_init.zsh"
 fi

@@ -61,12 +61,20 @@ function _pkg_installed {
 	case $manager in
 	pacman )       pacman -Q -- "$pkg" &>/dev/null ;;
 	apt-get | pkg ) [[ "$(dpkg-query -W -f='${Status}' -- "$pkg" 2>/dev/null)" == *" installed" ]] ;;
-	dnf | zypper ) rpm -q -- "$pkg" &>/dev/null ;;
+	dnf | zypper ) rpm -q --whatprovides -- "$pkg" &>/dev/null ;;
 	apk )          apk info -e -- "$pkg" &>/dev/null ;;
 	xbps-install ) xbps-query -- "$pkg" &>/dev/null ;;
 	brew )         brew list -- "$pkg" &>/dev/null ;;
 	* )            return 1 ;;
 	esac
+}
+
+# Succeeds unless MANAGER is known not to offer PKG. Only apt-get is checked: older
+# releases lack some packages, and one unknown name makes it refuse them all.
+function _pkg_offered {
+	[[ "$1" == apt-get ]] || return 0
+	local -a lists=(/var/lib/apt/lists/*_Packages*(N[1]))
+	(( ! ${#lists} )) || [[ -n "$(apt-cache madison -- "$2" 2>/dev/null)" ]]
 }
 
 # Installs packages with the system's package manager
@@ -77,17 +85,19 @@ function pkg-install {
 		"\t[-n|--dry-run] : Print the commands instead of running them"
 		"\t[-y|--yes]     : Don't ask the package manager for confirmation"
 		"\t[-u|--upgrade] : Refresh the package lists and upgrade the system first (only when something needs installing)"
+		"\t[-m|--missing] : Print the packages that aren't installed yet, one per line, and exit"
 		"\t[-w|--which]   : Print the detected package manager and exit"
 		"PACKAGE names that differ per package manager are mapped through \$ZDOTDIR/conf/packages.tsv;"
 		"packages already installed are skipped."
 	)
 
-	local f_help f_dryrun f_yes f_upgrade f_which
+	local f_help f_dryrun f_yes f_upgrade f_missing f_which
 	zparseopts -D -F -K -- \
 		{h,-help}=f_help \
 		{n,-dry-run}=f_dryrun \
 		{y,-yes}=f_yes \
 		{u,-upgrade}=f_upgrade \
+		{m,-missing}=f_missing \
 		{w,-which}=f_which \
 		|| return 1
 
@@ -111,8 +121,17 @@ function pkg-install {
 			unavailable+=("$name")
 			continue
 		fi
-		_pkg_installed "$manager" "$REPLY" || missing+=("$REPLY")
+		_pkg_installed "$manager" "$REPLY" && continue
+		if _pkg_offered "$manager" "$REPLY"; then
+			missing+=("$REPLY")
+		else
+			unavailable+=("$name")
+		fi
 	done
+	if (( ${#f_missing} )); then
+		(( ${#missing} )) && print -rl -- ${missing}
+		return 0
+	fi
 	(( ${#unavailable} )) && print_fn -w "Not available through $manager, skipped: ${unavailable}"
 	if (( ! ${#missing} )); then
 		print_fn -i "Nothing to install: all requested packages are already installed"
@@ -180,6 +199,15 @@ function pkg-install {
 		zypper )  $run ${elevate} zypper ${${yes:#0}:+--non-interactive} update || return 1 ;;
 		brew )    $run brew upgrade || return 1 ;;
 		esac
+		# The refreshed lists can show that some aren't offered after all
+		if [[ "$manager" == apt-get ]]; then
+			local -a offered=()
+			for name in ${missing}; do
+				_pkg_offered "$manager" "$name" && offered+=("$name") || print_fn -w "Not available through $manager, skipped: $name"
+			done
+			missing=(${offered})
+			(( ${#missing} )) || return 0
+		fi
 	fi
 	$run ${elevate} ${install} ${missing}
 }
