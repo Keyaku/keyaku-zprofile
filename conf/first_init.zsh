@@ -335,9 +335,14 @@ function setup_termux {
 # Sets up XDG configuration and dotdirs locations
 function setup_xdg {
 	# Disable xdg-user-dirs-update from firing on every login
-	if [[ ! -f "$XDG_CONFIG_HOME"/user-dirs.conf ]] || ! \grep -Eq '^enabled=True' "$XDG_CONFIG_HOME"/user-dirs.conf; then
-		touch "$XDG_CONFIG_HOME"/user-dirs.conf
-		sed -i 's;^enabled=True;enabled=False;' "$XDG_CONFIG_HOME"/user-dirs.conf
+	# (without an `enabled` line of its own, the system-wide user-dirs.conf applies)
+	local -r user_dirs_conf="$XDG_CONFIG_HOME/user-dirs.conf"
+	if ! \grep -qs '^enabled=False' "$user_dirs_conf"; then
+		if \grep -qs '^enabled=' "$user_dirs_conf"; then
+			sed -i 's;^enabled=.*;enabled=False;' "$user_dirs_conf"
+		else
+			print -r -- 'enabled=False' >> "$user_dirs_conf"
+		fi && print_fn -i "Disabled xdg-user-dirs-update in $user_dirs_conf (remove its 'enabled' line to undo)"
 	fi
 
 	# Relocate .config and .cache directories
