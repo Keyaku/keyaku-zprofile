@@ -20,6 +20,9 @@ if ! whatami Android; then
 		if [[ -d "$HOME"/.android && ! -L "$HOME"/.android ]]; then
 			xdg-migrate -a "$HOME"/.android "$ANDROID_USER_HOME"
 		fi
+		# An adb run by full path still gets the paired key, not a fresh one that
+		# devices would have to authorize again.
+		[[ -f "$ANDROID_USER_HOME"/adbkey ]] && export ADB_VENDOR_KEYS="$ANDROID_USER_HOME/adbkey"
 		if [[ -f "$HOME"/.emulator_console_auth_token ]]; then
 			xdg-migrate -a "$HOME"/.emulator_console_auth_token "$ANDROID_ROOT"/.emulator_console_auth_token
 		fi
@@ -38,8 +41,15 @@ if ! whatami Android; then
 			export GRADLE_USER_HOME="$XDG_DATA_HOME"/gradle
 			#export _JAVA_OPTIONS+=-Djava.util.prefs.userRoot="$XDG_CONFIG_HOME"/java
 
-			# Prepend platform tools to override system installation
-			addpath 1 "${ANDROID_ROOT}/sdk/platform-tools"
+			# Platform tools override the system installation, but go after
+			# ~/.local/bin: its adb and fastboot are the wrappers. Non-login shells
+			# may not have ~/.local/bin in PATH yet (.zprofile adds it).
+			haspath "$HOME/.local/bin" || addpath 1 "$HOME/.local/bin"
+			if [[ -d "$ANDROID_HOME"/platform-tools ]]; then
+				path=(${path:#$ANDROID_HOME/platform-tools})
+				local -i bin_idx=${path[(Ie)$HOME/.local/bin]}
+				path=(${path[1,bin_idx]} "$ANDROID_HOME"/platform-tools ${path[bin_idx+1,-1]})
+			fi
 		fi
 
 		if (( ${+commands[adb]} )); then

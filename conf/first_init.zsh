@@ -581,6 +581,9 @@ function setup_xdg_home_wrap {
 		[emulator]=".android $android"
 		[ollama]=".ollama $data/ollama"
 		[pymobiledevice3]=".pymobiledevice3 $data/pymobiledevice3"
+		[cloudflared]=".cloudflared $data/cloudflared"
+		# No fake HOME: the wrapper points them at the XDG npmrc instead
+		[npm]="" [npx]=""
 	)
 	[[ -d "$bindir" ]] || mkdir -p "$bindir"
 
@@ -598,6 +601,7 @@ function setup_xdg_home_wrap {
 			ln -sfn "$script" "$link" && print_fn -s "XDG HOME wrapper linked: $link"
 		fi
 
+		[[ -n "${tools[$tool]}" ]] || continue
 		dot="${tools[$tool][(w)1]}" home="${tools[$tool][(w)2]}"
 		target="$home/$dot"
 		if [[ -L "$HOME/$dot" ]]; then
@@ -736,7 +740,7 @@ typeset -rA FN_DESCRIPTIONS=(
 	[setup_xdg]="Disable xdg-user-dirs-update, move ~/.config, ~/.cache under ~/.local, and set the XDG variables for logins and sudo (pam_env, sudoers.d)"
 	[setup_de]="Install desktop extras (KDE: kdeconnect)"
 	[setup_steam_xdg]="Wrap Steam so it stops creating ~/.pki and ~/.steam"
-	[setup_xdg_home_wrap]="Wrap adb, fastboot, emulator, ollama and pymobiledevice3 so their dotdirs live under \$XDG_DATA_HOME"
+	[setup_xdg_home_wrap]="Wrap adb, fastboot, emulator, ollama, pymobiledevice3, cloudflared and npm so their dotdirs stay out of \$HOME"
 	[setup_root]="Share this zsh environment with root (sparse ZDOTDIR)"
 	[setup_borg]="Link this repo's borg config into \$XDG_CONFIG_HOME/borg"
 	[setup_flatpak]="Set up the Flatpak user repo and base packages"

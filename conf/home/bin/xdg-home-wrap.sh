@@ -4,7 +4,9 @@
 # pointed at a directory under $XDG_DATA_HOME, so those writes land there instead
 # of the real $HOME. Only HOME changes: working directory, arguments and every
 # other variable stay as they were (the XDG_* variables are absolute, so tools that
-# honour them are unaffected).
+# honour them are unaffected). npm needs no other HOME: it only gets the variables
+# that point it at the XDG npmrc, for callers without the zsh environment (systemd
+# units and what they start).
 #
 # Install: symlink this script into ~/.local/bin under the tool's name
 # (setup_xdg_home_wrap in conf/first_init.zsh does it). ~/.local/bin precedes
@@ -18,6 +20,7 @@ data="${XDG_DATA_HOME:-$HOME/.local/share}"
 android="${ANDROID_ROOT:-$data/android}"
 name="${0##*/}"
 fallback=""
+home=""
 
 # Tool -> fake HOME. Each tool then writes <fake HOME>/.<its dotdir>.
 case "$name" in
@@ -32,6 +35,21 @@ emulator)
 	;;
 ollama) home="$data/ollama" ;;
 pymobiledevice3) home="$data/pymobiledevice3" ;;
+cloudflared)
+	home="$data/cloudflared"
+	# It logs in through xdg-open, and a browser needs the real HOME: the xdg-open
+	# in xdg-home-wrap.d is this script again, and puts it back.
+	export XDG_HOME_WRAP_REAL="${XDG_HOME_WRAP_REAL:-$HOME}"
+	PATH="$(dirname "$(readlink -f "$0")")/xdg-home-wrap.d:$PATH"
+	;;
+xdg-open) home="${XDG_HOME_WRAP_REAL:-$HOME}" ;;
+npm|npx)
+	# The npmrc refers to these, so they must be set.
+	export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+	export XDG_DATA_HOME="$data"
+	export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+	export NPM_CONFIG_USERCONFIG="${NPM_CONFIG_USERCONFIG:-$XDG_CONFIG_HOME/npm/.npmrc}"
+	;;
 *)
 	echo "xdg-home-wrap: no HOME mapping for '$name'" >&2
 	exit 127
@@ -55,5 +73,6 @@ if [ -z "$real" ]; then
 	exit 127
 fi
 
+[ -n "$home" ] || exec "$real" "$@"
 mkdir -p "$home"
 HOME="$home" exec "$real" "$@"
