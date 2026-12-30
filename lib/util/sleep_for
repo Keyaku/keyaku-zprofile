@@ -1,0 +1,78 @@
+# Sleeps while displaying a message
+function sleep_for {
+	local -r usage=(
+		"Usage: ${funcstack[1]} [OPTION...] [-t|--time] <time_amount>"
+		"\t[-h|--help]                    : Print this help message"
+		"\t[-t|--time] <amount>           : Time to sleep in seconds"
+		"\t[-m|--msg|--message] <message> : Message to display. Default: 'Time left'"
+		"\t[-c|--clear]                   : Clear the countdown line on completion"
+	)
+
+	## Setup parseopts
+	local f_help f_amount f_msg f_clear
+	zparseopts -D -F -K -- \
+		{h,-help}=f_help \
+		{t,-time}:=f_amount \
+		{m,-msg,-message}:=f_msg \
+		{c,-clear}=f_clear \
+		|| return $?
+	zopt_values f_amount f_msg
+
+	## Help/usage message
+	if [[ -n "$f_help" ]]; then
+		>&2 print -l $usage
+		return 0
+	fi
+
+	## Parse arguments
+	local amount=0 msg
+	[[ -n "$f_amount" ]] && amount=${f_amount[-1]}
+	[[ -n "$f_msg" ]] && msg=${f_msg[-1]}
+
+	[[ "$amount" == <-> ]] || { print_fn -e "Not a number of seconds: '%s'" "$amount"; return 1 }
+
+	# Consume remaining positional arguments
+	local arg
+	for arg; do
+		if (( ! amount )) && [[ $arg == <-> ]]; then
+			amount=$arg
+		elif [[ -z "$msg" ]]; then
+			msg="$arg"
+		else
+			print_fn -e "Unknown argument: '%s'" "$arg"
+			return 1
+		fi
+	done
+
+	(( amount > 0 )) || return 0
+
+	# Setting default message
+	msg="${msg:-Time left}"
+
+	zmodload zsh/datetime
+
+	setopt localoptions localtraps
+	local -F left end_time=$(( EPOCHREALTIME + amount ))
+	local -i whole interrupted=1
+	{
+		# Returning 128+N makes zsh treat the signal as unhandled, so callers stop too
+		TRAPINT() { return $(( 128 + $1 )) }
+		TRAPTERM() { return $(( 128 + $1 )) }
+		tput civis
+		while (( (left = end_time - EPOCHREALTIME) > 0 )); do
+			whole=$left
+			# Up to the next whole second, so the countdown doesn't drift
+			(( left > whole )) && (( left -= whole, ++whole )) || left=1
+			printf "\r%s: %d\033[0K" "$msg" $whole
+			sleep $left
+		done
+		interrupted=0
+	} always {
+		tput cnorm
+		if [[ -n "$f_clear" ]] && (( ! interrupted )); then
+			printf "\r\033[0K"
+		else
+			echo
+		fi
+	}
+}

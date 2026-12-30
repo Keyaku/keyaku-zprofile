@@ -1,0 +1,14 @@
+[Unit]
+Description=Send an ntfy alert about a failed Borg backup
+# Root only (0600), with these lines: NTFY_URL=https://..., NTFY_TOPIC=..., NTFY_TOKEN=...
+ConditionPathExists=/etc/borg/ntfy.env
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/borg/ntfy.env
+# The token goes in through stdin: arguments show in the process list
+ExecStart=/bin/sh -c 'printf "Authorization: Bearer %%s\n" "$$NTFY_TOKEN" | curl -sSf --max-time 30 --retry 5 --retry-connrefused -o /dev/null -H @- -H "Title: [borg] Backup failed on %H" -H "Priority: high" -d "Read the log with: sudo journalctl -u borg-backup.service" "$$NTFY_URL/$$NTFY_TOPIC"'
+DynamicUser=yes
+ProtectHome=yes

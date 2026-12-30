@@ -13,6 +13,14 @@
 # ZSH_PROFILE_BENCHMARK=1
 # ZSH_PROFILE_DEBUG=1
 
+# A script started as `zsh -eu` (or with a `#!/bin/zsh -eu` shebang) already has
+# those options on here, where an unset variable or a failing check is normal and
+# would abort this file or the script. Held back until the end of this file.
+typeset -a _zenv_strict=()
+[[ -o errexit ]] && _zenv_strict+=(errexit)
+[[ -o nounset ]] && _zenv_strict+=(nounset)
+unsetopt errexit nounset
+
 # Enable debug mode if ZSH_PROFILE_DEBUG is set
 [[ -n "${ZSH_PROFILE_DEBUG}" ]] && setopt XTRACE
 
@@ -38,9 +46,10 @@ _zsh_source_file() {
 	[[ -r "$zsh_file" ]] || { print -u2 "Warning: File not readable: $zsh_file"; return 1; }
 
 	local t_start
-	[[ -n "$ZSH_PROFILE_BENCHMARK" ]] && t_start=$EPOCHREALTIME
+	(( ${ZSH_PROFILE_BENCHMARK} )) && t_start=$EPOCHREALTIME
 	source "$zsh_file"
-	[[ -n "$ZSH_PROFILE_BENCHMARK" ]] && print -u2 "[$stage] ${zsh_file:t} took $(( EPOCHREALTIME - t_start ))s"
+	(( ${ZSH_PROFILE_BENCHMARK} )) && print -u2 "[$stage] ${zsh_file:t} took $(( EPOCHREALTIME - t_start ))s"
+	return 0
 }
 
 # Helper function for sourcing directories.
@@ -58,14 +67,15 @@ _zsh_source_dir() {
 
 	# Stage dirs (zstages/<stage>) are overlaid with the user's untracked
 	# user/<stage>: both sets are sourced together in filename order, and a user
-	# file with the same name as a tracked one replaces it.
+	# file with the same name as a tracked one replaces it. Syncthing's conflict
+	# copies (user/ may be synced) also end in .zsh, and would run a second time.
 	local user_dir
 	[[ "$target_dir" == "${ZDOTDIR}/zstages/"* ]] && user_dir="${ZDOTDIR}/user/${target_dir:t}"
 
 	local zsh_file
 	if [[ -z "$user_dir" || ! -d "$user_dir" ]]; then
-		# Use glob qualifiers: N (null_glob), . (regular LIST_files), o (order by name)
-		for zsh_file in "${target_dir}"/${~pattern}(N.on); do
+		# Glob qualifiers: N (null_glob), -. (regular files, also through symlinks), on (by name)
+		for zsh_file in "${target_dir}"/${~pattern}(N-.on); do
 			[[ -n "$ctx" ]] && ! zstyle -T "${ctx}:${zsh_file:h:t}" enabled && continue
 			_zsh_source_file "$zsh_file" "$stage"
 		done
@@ -73,7 +83,8 @@ _zsh_source_dir() {
 	fi
 
 	local -A stage_files
-	for zsh_file in "${target_dir}"/${~pattern}(N.) "${user_dir}"/${~pattern}(N.); do
+	for zsh_file in "${target_dir}"/${~pattern}(N-.) "${user_dir}"/${~pattern}(N-.); do
+		[[ "${zsh_file:t}" == *.sync-conflict-* ]] && continue
 		stage_files[${zsh_file:t}]=$zsh_file
 	done
 	local name
@@ -118,5 +129,8 @@ if (( ${ZSH_PROFILE_BENCHMARK} )); then
 	print -u2 ""
 	unset t_start t_end t_total
 fi
+
+(( ${#_zenv_strict} )) && setopt $_zenv_strict
+unset _zenv_strict
 
 # vim: ft=zsh ts=4 sw=4 et

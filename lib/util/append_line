@@ -1,0 +1,8 @@
+# Appends LINE to CONF, through CMD (sudo) when given, on a line of its own even
+# when CONF doesn't end in a newline
+#   append_line CONF LINE [CMD...]
+function append_line {
+	local -r conf=$1 line=$2
+	shift 2
+	{ [[ -s "$conf" && -n "$(tail -c 1 "$conf")" ]] && print; print -r -- "$line" } | "$@" tee -a "$conf" >/dev/null
+}

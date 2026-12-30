@@ -4,7 +4,7 @@
 # GUI/Flatpak apps (e.g. VSCodium's Remote-SSH) inherit it without per-app hacks.
 # The repo copy is the source of truth; a displaced real file is kept as .bak.
 
-(( EUID == 0 )) && return
+(( ${+commands[ssh-agent]} && EUID != 0 )) || return
 has_user_systemd || return
 
 () {

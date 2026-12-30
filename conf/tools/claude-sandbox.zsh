@@ -23,6 +23,11 @@
 # sudo wildcards, because the Docker CLI is a root-equivalent API: an `exec`,
 # `run` or `compose up` wildcard is trivial host root (-v /:/host, a
 # socket-mounting container, or an attacker-authored compose file).
+#
+# Know the limit: `claude` can write the stacks (project group) and start them with
+# `dctl compose up`, so a stack it edits to mount / still gives it root. This guards
+# against mistakes, not against a hostile user; for that the compose files must not
+# be writable by the project group.
 
 emulate -L zsh
 setopt pipefail extendedglob
@@ -86,16 +91,20 @@ fi
 # 1. User + groups
 ####################
 
+# Joining one of these would hand `claude` root (docker's socket, sudo rules, raw disks).
+[[ $PROJECT_GROUP != (root|docker|wheel|sudo|disk|shadow|kmem|lxd|incus-admin|libvirt|UNKNOWN) ]] \
+	|| die "$CLAUDE_PROJECT_DIR belongs to group '$PROJECT_GROUP', which '$CLAUDE_USER' must not join; give the tree a group of its own first"
+
 extra_groups=(adm systemd-journal "$PROJECT_GROUP")
 # Keep only groups that actually exist on this host.
 present_groups=()
 for g in $extra_groups; do getent group "$g" >/dev/null && present_groups+=("$g"); done
 
 if id "$CLAUDE_USER" >/dev/null 2>&1; then
-	usermod -aG "${(j:,:)present_groups}" "$CLAUDE_USER"
+	usermod -aG "${(j:,:)present_groups}" "$CLAUDE_USER" || die "usermod failed"
 	say "user '$CLAUDE_USER' present; ensured groups: ${(j:,:)present_groups}"
 else
-	useradd -m -d "$CLAUDE_HOME" -s /bin/bash -G "${(j:,:)present_groups}" "$CLAUDE_USER"
+	useradd -m -d "$CLAUDE_HOME" -s /bin/bash -G "${(j:,:)present_groups}" "$CLAUDE_USER" || die "useradd failed"
 	say "created user '$CLAUDE_USER' (groups: ${(j:,:)present_groups})"
 fi
 
@@ -113,11 +122,11 @@ export SSH_HOME="$XDG_CONFIG_HOME/ssh"
 export PATH="$HOME/.local/bin:$PATH"
 # <<< claude-sandbox XDG env <<<
 EOF
+# As that user, not root: the files are its own, and could be symlinks to anywhere.
 for rc in .bashrc .bash_profile; do
 	f="$CLAUDE_HOME/$rc"
-	[[ -f $f ]] || { install -o "$CLAUDE_USER" -g "$CLAUDE_USER" -m 0644 /dev/null "$f"; }
-	if ! grep -qF "$env_marker" "$f"; then
-		printf '\n%s\n' "$env_block" >> "$f"
+	if ! runuser -u "$CLAUDE_USER" -- grep -qsF "$env_marker" "$f"; then
+		printf '\n%s\n' "$env_block" | runuser -u "$CLAUDE_USER" -- tee -a "$f" >/dev/null || die "cannot write $f"
 		say "seeded XDG env into $f"
 	fi
 done
@@ -164,13 +173,14 @@ set -euo pipefail
 DOCKER=/usr/bin/docker
 STACKS=__CLAUDE_STACKS__
 
-# Always-protected names that are sensitive but do NOT mount the socket
-# directly (so the dynamic is_socket_or_priv check below would miss them).
-# Socket-mounting / privileged containers are protected generically at runtime,
-# so they need not be listed here by name.
+# Always-protected names that are sensitive but have no direct host access
+# (so the dynamic has_host_access check below would miss them). Containers that
+# mount the socket or run privileged are protected generically at runtime, so
+# they need not be listed here by name.
 DENY_MANAGE=(crowdsec)
 
-# Containers whose exec is limited to specific commands (no shell).
+# Containers whose exec is limited to specific commands. It keeps to the database
+# tools, but isn't a wall: those clients can run a shell inside the container.
 DB_CONTAINERS=(romm-db joplin-db immich_postgres immich_redis)
 DB_CMDS=(mariadb mysql mysqldump mariadb-dump psql pg_dump pg_dumpall redis-cli)
 
@@ -180,11 +190,26 @@ log() { logger -t dctl -- "user=${SUDO_USER:-?} $*"; }
 valid_name() { [[ $1 =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]+$ ]] || die "invalid name: $1"; }
 exists()     { $DOCKER inspect "$1" >/dev/null 2>&1 || die "no such container: $1"; }
 
-# True if container mounts the docker socket or runs privileged.
-is_socket_or_priv() {
-	local c=$1
-	$DOCKER inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' "$c" 2>/dev/null | grep -q 'docker\.sock' && return 0
-	[[ $($DOCKER inspect -f '{{.HostConfig.Privileged}}' "$c" 2>/dev/null) == true ]] && return 0
+# True if root inside the container amounts to root on the host: it runs privileged,
+# shares the host's PIDs, has a capability that breaks out, or mounts the docker
+# socket, a directory holding it, or a critical host directory.
+has_host_access() {
+	local info line
+	info=$($DOCKER inspect -f '{{println "priv" .HostConfig.Privileged}}{{println "pid" .HostConfig.PidMode}}{{range .HostConfig.CapAdd}}{{println "cap" .}}{{end}}{{range .Mounts}}{{println "mount" .Source}}{{end}}' "$1" 2>/dev/null) \
+		|| die "cannot inspect $1"
+	while IFS= read -r line; do
+		case "$line" in
+			"priv true"|"pid host") return 0 ;;
+			"cap "*)
+				line=${line#cap }
+				case "${line#CAP_}" in
+					ALL|SYS_ADMIN|SYS_MODULE|SYS_PTRACE|SYS_RAWIO|DAC_READ_SEARCH) return 0 ;;
+				esac ;;
+			"mount "*docker.sock*) return 0 ;;
+			"mount /"|"mount /run"|"mount /var"|"mount /var/run"|"mount /var/lib"|"mount /var/lib/docker") return 0 ;;
+			"mount /etc"|"mount /root"|"mount /home"|"mount /usr"|"mount /boot"|"mount /dev"|"mount /proc"|"mount /sys") return 0 ;;
+		esac
+	done <<< "$info"
 	return 1
 }
 
@@ -207,7 +232,7 @@ case "$verb" in
 		[[ $# -eq 1 ]] || usage
 		c=$1; valid_name "$c"; exists "$c"
 		in_list "$c" "${DENY_MANAGE[@]}" && die "$c is protected: $verb refused"
-		is_socket_or_priv "$c" && die "$c mounts the docker socket or is privileged: $verb refused (use the raw 'sudo docker $verb' lifecycle grant if truly needed)"
+		has_host_access "$c" && die "$c has host access (docker socket, privileged or similar): $verb refused (use the raw 'sudo docker $verb' lifecycle grant if truly needed)"
 		log "$verb $c"; exec $DOCKER "$verb" "$c" ;;
 	rm)
 		f=()
@@ -221,7 +246,7 @@ case "$verb" in
 		[[ $# -eq 1 ]] || usage
 		c=$1; valid_name "$c"; exists "$c"
 		in_list "$c" "${DENY_MANAGE[@]}" && die "$c is protected: rm refused"
-		is_socket_or_priv "$c" && die "$c mounts the docker socket or is privileged: rm refused"
+		has_host_access "$c" && die "$c has host access (docker socket, privileged or similar): rm refused"
 		log "rm ${f[*]:-} $c"; exec $DOCKER rm "${f[@]}" "$c" ;;
 	exec)
 		[[ $# -ge 2 ]] || usage
@@ -229,9 +254,10 @@ case "$verb" in
 		if [[ $c == crowdsec ]]; then
 			[[ $cmd == cscli ]] || die "crowdsec exec is restricted to: cscli"
 		elif in_list "$c" "${DB_CONTAINERS[@]}"; then
+			has_host_access "$c" && die "$c has host access: exec refused"
 			in_list "$cmd" "${DB_CMDS[@]}" || die "$c exec is restricted to: ${DB_CMDS[*]}"
 		else
-			is_socket_or_priv "$c" && die "$c mounts the docker socket or is privileged: exec refused"
+			has_host_access "$c" && die "$c has host access (docker socket, privileged or similar): exec refused"
 		fi
 		log "exec $c -- $*"; exec $DOCKER exec "$c" "$@" ;;
 	compose)
@@ -241,7 +267,7 @@ case "$verb" in
 		for cand in docker-compose.yml docker-compose.yaml compose.yml compose.yaml; do
 			[[ -f "$dir/$cand" ]] && { file="$dir/$cand"; break; }
 		done
-		[[ -n $file ]] || die "no on-disk compose file for stack '$stack' (it may be Portainer-managed)"
+		[[ -n $file ]] || die "no on-disk compose file for stack '$stack'"
 		sub=$1; shift
 		case "$sub" in
 			up)
@@ -258,7 +284,8 @@ case "$verb" in
 	*) usage ;;
 esac
 DCTL_EOF
-sed -i "s#__CLAUDE_STACKS__#${CLAUDE_STACKS}#" "$tmp/dctl"
+dctl=$(<"$tmp/dctl")
+print -r -- "${dctl/__CLAUDE_STACKS__/${(qq)CLAUDE_STACKS}}" > "$tmp/dctl"
 
 # --- claude-ctx ---
 cat > "$tmp/claude-ctx" <<CTX_EOF
@@ -269,9 +296,9 @@ u=\$(id -un)
 if [[ \$u == ${CLAUDE_USER} ]]; then
 	cat <<'EOF'
 Running as the RESTRICTED automation user.
-- sudo: read-only diagnostic allowlist (/etc/sudoers.d/99-claude) + non-escalating container lifecycle (restart/start/stop). NOT in the docker group.
-- For escalating docker ops use the dctl wrapper: \`sudo dctl restart|start|stop|rm|exec|compose ...\`
-	Protected (refused for exec/rm): any container mounting the docker socket or running privileged, plus crowdsec (its exec is cscli-only).
+- sudo: read-only diagnostic allowlist (/etc/sudoers.d/99-claude) + non-escalating container lifecycle (docker restart/start/stop). NOT in the docker group.
+- For escalating docker ops, and compose restart/start/stop/config, use the dctl wrapper: \`sudo dctl restart|start|stop|rm|exec|compose ...\`
+	Protected (refused for exec/rm): any container with host access (docker socket, privileged, critical host mounts), plus crowdsec (its exec is cscli-only).
 	rm never deletes volumes; compose only acts on on-disk stacks under the project tree.
 - Mutating raw docker/systemctl will fail with "a password is required" — expected; use dctl or a read-only subcommand.
 EOF
@@ -298,6 +325,19 @@ Defaults!/usr/local/bin/claude-run env_keep += "TERM COLORTERM"
 ${CLAUDE_LAUNCHER} ALL=(${CLAUDE_USER}) NOPASSWD: /usr/local/bin/claude-run, /usr/local/bin/claude-run *
 EOF
 
+# Listing rules only: [-t TABLE] [-n] -L|-S, then chain names and display options.
+ipt_list='^(-t (filter|nat|mangle|raw|security) )?(-n )?-[LS]( (-[nvx]+|--line-numbers|[A-Za-z0-9_][A-Za-z0-9_.-]*))*$'
+
+# Filters and output format only: not -C, -c, -n, -D and -E (change the kernel log), -F (reads
+# any file) or -H (pager). Commas and equal signs need a backslash in sudoers.
+dmesg_opt='(-[TxktuPSwW]+|-[lf] [a-z\,+]+|--(level|facility)[ \=][a-z\,+]+|--(ctime|reltime|decode|kernel|userspace|notime|nopager|follow))'
+
+# Every short option of journalctl and these long ones only read. Left out: --cursor-file,
+# --vacuum-*, --rotate, --flush, --sync, --setup-keys, --update-catalog... (they write), and
+# --root and --image. Abbreviated long options don't match, so spell them out.
+journal_long='system|user|merge|directory|file|machine|namespace|since|until|cursor|after-cursor|boot|unit|user-unit|invocation|identifier|exclude-identifier|priority|facility|grep|case-sensitive|dmesg|output|output-fields|lines|reverse|show-cursor|utc|catalog|no-hostname|no-full|full|all|follow|no-tail|truncate-newline|quiet|no-pager|pager-end|help|version|fields|field|list-boots|list-invocations|list-namespaces|disk-usage|verify|header|list-catalog|dump-catalog'
+journal_arg="(-?[^- ][^ ]*|--(${journal_long})(\\=[^ ]*)?)"
+
 cat > "$tmp/99-claude" <<EOF
 # Restricted NOPASSWD allowlist for the \`${CLAUDE_USER}\` automation user.
 # Read-only / diagnostic commands + non-escalating container lifecycle, plus
@@ -305,6 +345,13 @@ cat > "$tmp/99-claude" <<EOF
 # Validate after edits:  visudo -cf /etc/sudoers.d/99-claude
 
 Defaults!CLAUDE_SYSTEMD env_delete += "PAGER LESS LESSOPEN LESSCLOSE LV LV_OPTS"
+# journalctl, systemctl and \`dmesg -H\` open a pager on a terminal, and \`!sh\` in it
+# is a root shell. Without exec they print directly.
+Defaults!CLAUDE_SYSTEMD noexec
+Defaults!CLAUDE_DISK noexec
+
+# A \`*\` matches any text, spaces and further options included, so commands that can
+# also change things take a regex (sudo 1.9.10+) listing what is allowed instead.
 
 # --- Docker (read-only) ---
 Cmnd_Alias CLAUDE_DOCKER = \\
@@ -322,8 +369,9 @@ Cmnd_Alias CLAUDE_DOCKER = \\
 	/usr/bin/docker volume inspect *, \\
 	/usr/bin/docker compose ls, /usr/bin/docker compose ls *, \\
 	/usr/bin/docker compose ps, /usr/bin/docker compose ps *, \\
-	/usr/bin/docker compose logs *, \\
-	/usr/bin/docker compose config, /usr/bin/docker compose config *
+	/usr/bin/docker compose logs *
+# Not \`compose config\`: it reads the compose file of any directory, prints what its
+# env_file names and writes wherever -o says, all as root. dctl has one for the stacks.
 
 # --- systemd (read-only) ---
 Cmnd_Alias CLAUDE_SYSTEMD = \\
@@ -335,18 +383,14 @@ Cmnd_Alias CLAUDE_SYSTEMD = \\
 	/usr/bin/systemctl is-active *, /usr/bin/systemctl is-enabled *, \\
 	/usr/bin/systemctl is-failed *, /usr/bin/systemctl show *, \\
 	/usr/bin/systemctl cat *, \\
-	/usr/bin/journalctl, /usr/bin/journalctl *
+	/usr/bin/journalctl "", /usr/bin/journalctl ^${journal_arg}( ${journal_arg})*\$
 
 # --- Firewall / network (read-only) ---
 Cmnd_Alias CLAUDE_FIREWALL = \\
-	/usr/bin/nft list *, \\
+	/usr/bin/nft ^list( [A-Za-z0-9_][A-Za-z0-9_.-]*)+\$, \\
 	/usr/bin/ufw status, /usr/bin/ufw status *, \\
-	/usr/bin/iptables -L, /usr/bin/iptables -L *, \\
-	/usr/bin/iptables -S, /usr/bin/iptables -S *, \\
-	/usr/bin/iptables -n -L *, /usr/bin/iptables -t * -L *, /usr/bin/iptables -t * -S *, \\
-	/usr/bin/ip6tables -L, /usr/bin/ip6tables -L *, \\
-	/usr/bin/ip6tables -S, /usr/bin/ip6tables -S *, \\
-	/usr/bin/ip6tables -n -L *, /usr/bin/ip6tables -t * -L *, /usr/bin/ip6tables -t * -S *
+	/usr/bin/iptables ${ipt_list}, \\
+	/usr/bin/ip6tables ${ipt_list}
 
 # --- Disk / hardware (read-only) ---
 Cmnd_Alias CLAUDE_DISK = \\
@@ -354,14 +398,16 @@ Cmnd_Alias CLAUDE_DISK = \\
 	/usr/bin/lsblk, /usr/bin/lsblk *, \\
 	/usr/bin/btrfs filesystem show, /usr/bin/btrfs filesystem show *, \\
 	/usr/bin/btrfs filesystem usage *, /usr/bin/btrfs filesystem df *, \\
-	/usr/bin/btrfs subvolume list *, /usr/bin/btrfs device stats *, \\
-	/usr/bin/dmesg, /usr/bin/dmesg *
+	/usr/bin/btrfs subvolume list *, \\
+	/usr/bin/btrfs ^device stats( (-c|-T|--check|--tabular|/[A-Za-z0-9/_.-]*))+\$, \\
+	/usr/bin/dmesg "", \\
+	/usr/bin/dmesg ^${dmesg_opt}( ${dmesg_opt})*\$
 
 # --- Container lifecycle (non-escalating: cannot mount/escape) ---
 Cmnd_Alias CLAUDE_LIFECYCLE = \\
-	/usr/bin/docker restart *, /usr/bin/docker start *, /usr/bin/docker stop *, \\
-	/usr/bin/docker compose restart *, /usr/bin/docker compose start *, \\
-	/usr/bin/docker compose stop *
+	/usr/bin/docker restart *, /usr/bin/docker start *, /usr/bin/docker stop *
+# Not the compose ones: they run the post_start/pre_stop hooks of any compose file, as
+# root in any container it names. dctl has them for the stacks.
 
 # --- Constrained Docker control wrapper (escalating verbs, arg-validated) ---
 Cmnd_Alias CLAUDE_DCTL = /usr/local/bin/dctl, /usr/local/bin/dctl *

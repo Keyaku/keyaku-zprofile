@@ -3,9 +3,9 @@
 # Checks if given argument is an installed Flatpak package
 function flatpak-has {
 	local -r usage=(
-		"Usage: ${funcstack[1]} [OPTION...]"
+		"Usage: ${funcstack[1]} [OPTION...] NAME..."
 		"\t[-h|--help] : Print this help message"
-		"\t[-v] / [-q] : Increase / Decrease verbosity"
+		"\t[-v] / [-q] : Increase / Decrease verbosity (-v prints the matches)"
 		"\t[-i|--ignore-case] : Sets case-sensitivity to none"
 	)
 
@@ -18,7 +18,7 @@ function flatpak-has {
 		|| return 1
 
 	## Help/usage message
-	if (( ! $# )) && [[ "$f_help" ]]; then
+	if (( ! $# )) || [[ "$f_help" ]]; then
 		>&2 print -l $usage
 		[[ "$f_help" ]]; return $?
 	fi
@@ -31,13 +31,14 @@ function flatpak-has {
 
 	local -i retval=1
 
-	while (( $# )); do
-		local result="$(flatpak list --columns=name,application | awk '{IGNORECASE = '${${f_icase:+1}:-0}'; for(i=1;i<=NF;i++) if (/\<'$1'\>/) { print; break } }')"
-		if [[ "$result" ]]; then
+	local arg result
+	local -r installed="$(flatpak list --columns=name,application)"
+	for arg; do
+		# NAME is an extended regex that has to match whole words
+		if result="$(print -r -- "$installed" | grep -wE ${f_icase:+-i} -e "$arg")"; then
 			retval=0
-			(( 0 < $verbosity )) && echo "$result"
+			(( 0 < $verbosity )) && print -r -- "$result"
 		fi
-		shift
 	done
 
 	return $retval
@@ -60,15 +61,17 @@ function flatpak-update {
 	# Iterate through all installations
 	local fp_i SUDO
 	local -a args
+	local -i retval=0
 	for fp_i in ${fp_installs}; do
 		args=()
 		SUDO=""
 		if [[ "$fp_i" == system || "$fp_i" == user ]]; then
 			args=(--$fp_i)
 			[[ "$fp_i" == system ]] && SUDO=sudo
-		elif [[ -e "/etc/flatpak/installations.d/$fp_i" ]]; then
+		else
 			args=(--installation=$fp_i)
 		fi
-		$SUDO flatpak ${args} update -y
+		$SUDO flatpak ${args} update -y || retval=$?
 	done
+	return $retval
 }

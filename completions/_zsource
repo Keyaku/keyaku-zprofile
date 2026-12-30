@@ -25,10 +25,10 @@ _arguments -s -S \
 	'*-v[increase verbosity]' \
 	'*-q[decrease verbosity]' \
 	'(-a --all)'{-a,--all}'[reload everything (except plugins)]' \
-	'(-L --libraries)'{-L,--libraries}'[reload all files under $ZDOTDIR/lib/]' \
+	'(-L --libraries)'{-L,--libraries}'[reload lib/{core,interactive,login}/]' \
 	'(-l --login)'{-l,--login}'[reload zstages/profile/ and zstages/login/]' \
 	'(-i --interactive)'{-i,--interactive}'[reload zstages/rc/]' \
 	'(-f --functions)'{-f,--functions}'[reload functions]:*:function:_zsource_functions' \
-	'(-e --extensions)'{-e,--extensions}'[reload extensions]:*:extension:_zsource_extensions' \
+	'(-e --extensions)'{-e,--extensions}'[reload all enabled or the named extensions]:*:extension:_zsource_extensions' \
 	'(-p --plugin)'{-p,--plugin}'[reload plugin(s)]:*:plugin:_zsource_plugins' \
 	'*::names:'

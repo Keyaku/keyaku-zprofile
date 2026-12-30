@@ -20,7 +20,10 @@ typeset -r TARGET="$HOME/.local/config/zsh"
 function msg { print -u2 -r -- "install: $*" }
 function die { msg "$*"; exit 1 }
 
-(( UID >= 1000 )) || die "run this as your regular user, not root (UID=$UID)."
+# macOS numbers its users from 501
+typeset -i min_uid=1000
+[[ "$OSTYPE" != darwin* ]] || min_uid=501
+(( UID >= min_uid )) || die "run this as your regular user, not root (UID=$UID)."
 
 if ! (( ${+commands[git]} )); then
 	local hint="your package manager"
@@ -36,7 +39,7 @@ fi
 if [[ -e "$TARGET" ]]; then
 	local origin
 	origin=$(git -C "$TARGET" remote get-url origin 2>/dev/null) || origin=
-	[[ "$origin" == *keyaku-zprofile* ]] \
+	[[ "$origin" == (*keyaku-zprofile*|"$REPO_URL") ]] \
 		|| die "$TARGET already exists and isn't a keyaku-zprofile clone; move it away and run this again."
 	msg "$TARGET is already a clone; skipping to the setup script."
 else
@@ -57,4 +60,8 @@ if [[ "${${SHELL:-}:t}" != zsh && -t 0 ]] && (( ${+commands[chsh]} )); then
 fi
 
 msg "running the setup script"
+# Piped into zsh (curl ... | zsh), this script is its own stdin: ask on the terminal
+if [[ ! -t 0 ]] && { : </dev/tty } 2>/dev/null; then
+	exec zsh "$TARGET/conf/first_init.zsh" "$@" </dev/tty
+fi
 exec zsh "$TARGET/conf/first_init.zsh" "$@"

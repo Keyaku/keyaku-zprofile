@@ -1,11 +1,13 @@
-#!/usr/bin/env zsh
+#!/usr/bin/env -S zsh -f
 # Apply (or audit) btrfs nodatacow on database-bearing docker volumes.
 # Triggered by nodatacow.path on changes under /var/lib/docker/volumes,
 # and by nodatacow-audit.timer weekly with --audit to alert on drift.
 # +C only takes effect on empty files; new files inherit. Already-populated
 # volumes that lack +C need a manual stop/copy/start re-convert.
+# -f: it runs as root, so it reads no startup files.
 emulate -L zsh
 setopt pipe_fail extended_glob null_glob no_unset
+zmodload zsh/system
 
 local VOLROOT=/var/lib/docker/volumes
 local OVERRIDES=/usr/local/etc/nodatacow/overrides.list
@@ -17,21 +19,21 @@ local MODE=apply
 [[ "${1-}" == "--audit" ]] && MODE=audit
 
 local NAME_RE='maria|mysql|postgres|pgdata|redis|portainer|(^|[-_])db([-_]|$)'
-local SQLITE_HEX=53514c69746520666f726d6174203300
+local SQLITE_MAGIC=$'SQLite format 3\0'
 
 overrides() { grep -vE '^[[:space:]]*#|^[[:space:]]*$' "$OVERRIDES" 2>/dev/null }
 
 has_db_marker() {
 	# Check _data and one level below for known DB fingerprints.
-	local d=$1 p f
+	local d=$1 p f head
 	for p in $d $d/*(N/); do
 		[[ -e $p/ibdata1 || -e $p/aria_log_control || -e $p/PG_VERSION ]] && return 0
 		local -a ibl=($p/ib_logfile*(N))
 		(( ${#ibl} )) && return 0
 		# SQLite magic header on any regular file at this depth.
-		# Hex compare avoids shell command substitution stripping the trailing NUL.
 		for f in $p/*(N.); do
-			[[ "$(head -c16 -- $f 2>/dev/null | xxd -p)" == $SQLITE_HEX ]] && return 0
+			head=
+			sysread -s 16 head 2>/dev/null < $f && [[ "$head" == "$SQLITE_MAGIC" ]] && return 0
 		done
 	done
 	return 1
@@ -72,8 +74,8 @@ if [[ $MODE == audit ]]; then
 		local msg="DB volume(s) reverted to CoW, re-run nodatacow conversion: ${drift[*]}"
 		logger -t nodatacow -p user.warning "$msg"
 		if [[ -r $TOKEN_FILE ]]; then
-			curl -s -m 10 \
-				-H "Authorization: Bearer $(<$TOKEN_FILE)" \
+			# The token goes through stdin: arguments show up in ps. -f: a refused post is a failure
+			print -r -- "Authorization: Bearer $(<$TOKEN_FILE)" | curl -sf -m 10 -H @- \
 				-H "Title: nodatacow audit - action needed" \
 				-H "Priority: high" -H "Tags: warning,floppy_disk" \
 				-d "$msg" "$NTFY_URL/$TOPIC" >/dev/null \

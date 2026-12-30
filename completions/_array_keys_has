@@ -10,7 +10,7 @@ _array_keys_has_keys() {
 	local arrname="${words[2]}"
 	[[ -z "$arrname" ]] && return
 	local -a keys
-	keys=("${(@k)${(P)arrname}}")
+	keys=("${(@Pk)arrname}")
 	(( ${#keys} )) && _describe -t keys 'key' keys
 }
 

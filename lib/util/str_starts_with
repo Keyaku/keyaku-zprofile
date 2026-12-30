@@ -1,0 +1,4 @@
+# Check if string $1 starts with substring $2
+function str_starts_with {
+	[[ -n "$2" && "$1" == "$2"* ]]
+}

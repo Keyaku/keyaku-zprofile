@@ -5,8 +5,10 @@
 get_funcname
 is_sourced
 is_sourced_by
+append_line
 assign
 hasvar
+zopt_values
 get-prompt
 spinner_stop
 spinner_print

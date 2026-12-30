@@ -23,7 +23,7 @@ source "${ZDOTDIR}/lib/script/json-store.zsh"
 command-has -av jaq gpg || exit 1
 # Soft requirements (dig/host); fallbacks exist via getent/ping.
 command-has -o dig host getent ping || \
-	print_fn -w "No hostname/IP resolver tools found; resolution by hostname or IP may fail."
+	print -u2 -- "$THIS: no hostname/IP resolver tools found; resolution by hostname or IP may fail."
 
 readonly -a usage=(
 	"Usage: ${THIS} [OPTION...] COMMAND [ARGUMENT...]"
@@ -81,11 +81,9 @@ typeset -gi verbosity=0
 
 # Resolve MAC_FILE_PATH and (optionally) bootstrap from cloud.
 function _init_paths {
-	[[ -d "${CONFIG_FILE_PATH:h}" ]] || mkdir -p "${CONFIG_FILE_PATH:h}" || return 1
-
 	# Read current config (missing → start from "{}"; jaq applies defaults).
 	local current="{}"
-	[[ -f "$CONFIG_FILE_PATH" ]] && current="$(<"$CONFIG_FILE_PATH")"
+	[[ -s "$CONFIG_FILE_PATH" ]] && current="$(<"$CONFIG_FILE_PATH")"
 
 	# Single jaq pass: validate, fill defaults, and emit
 	#   line 1:    TSV of (paths.local, paths.cloud, store_path)
@@ -106,13 +104,15 @@ function _init_paths {
 		return 1
 	}
 
-	local configured tsv coerced
-	tsv="${out%%$'\n'*}"
-	coerced="${out#*$'\n'}"
-	IFS=$'\t' read -r LOCAL_PATH CLOUD_PATH configured <<< "$tsv"
+	# Split by hand: `read` with a tab IFS collapses empty fields, and without a cloud
+	# path the configured store would be taken for it.
+	local coerced="${out#*$'\n'}"
+	local -a paths=("${(@ps:\t:)out%%$'\n'*}")
+	LOCAL_PATH="${paths[1]}" CLOUD_PATH="${paths[2]}"
+	local configured="${paths[3]}"
 
 	# Persist only when content actually changed (also handles initial creation).
-	[[ "$current" == "$coerced" ]] || print -r -- "$coerced" > "$CONFIG_FILE_PATH"
+	[[ "$current" == "$coerced" ]] || print -r -- "$coerced" | file_replace "$CONFIG_FILE_PATH" || return 1
 
 	if [[ -n "$WOL_MANAGER_MAC_FILE_PATH" ]]; then
 		MAC_FILE_PATH="$WOL_MANAGER_MAC_FILE_PATH"
@@ -137,14 +137,12 @@ function _init_paths {
 		return 0
 	fi
 
-	[[ -d "${MAC_FILE_PATH:h}" ]] || mkdir -p "${MAC_FILE_PATH:h}" || return 1
-	local -a gpg_args=("${GPG_OPTS[@]}" --decrypt --output "$MAC_FILE_PATH")
-	(( verbosity > 0 )) || gpg_args+=(--quiet)
-	if gpg "${gpg_args[@]}" "$CLOUD_PATH" 2>/dev/null; then
+	# Through the store helpers, so a local .gpg store is encrypted too.
+	local decrypted
+	if decrypted="$(jstore_decrypt "$CLOUD_PATH")" && print -r -- "$decrypted" | jstore_encrypt "$MAC_FILE_PATH"; then
 		print_fn -i "Bootstrapped local store from cloud: %s" "$CLOUD_PATH"
 	else
-		print_fn -e "Failed to decrypt cloud store '%s'." "$CLOUD_PATH"
-		rm -f "$MAC_FILE_PATH"
+		print_fn -e "Failed to bootstrap from cloud store '%s'." "$CLOUD_PATH"
 		return 1
 	fi
 }
@@ -182,8 +180,10 @@ function _json_read {
 		return 1
 	}
 
-	if ! jaq -e 'type == "object"' >/dev/null 2>&1 <<< "$raw"; then
-		print_fn -e "Device store is not valid JSON."
+	# Anything but a flat {hostname: mac, ...} is a damaged store, not a legacy one:
+	# migrating it would replace the devices with garbage on the next write.
+	if ! jaq -e 'type == "object" and all(.[]; type == "string")' >/dev/null 2>&1 <<< "$raw"; then
+		print_fn -e "Device store is neither a valid device list nor a legacy one: %s" "$MAC_FILE_PATH"
 		return 1
 	fi
 
@@ -200,7 +200,7 @@ function _json_read {
 			created_at: null,
 			updated_at: null
 		}))
-	}' <<< "$raw" 2>/dev/null || jstore_empty devices
+	}' <<< "$raw"
 }
 
 function _json_write { jstore_write "$MAC_FILE_PATH" devices }
@@ -224,7 +224,8 @@ function mac_normalize {
 }
 
 function ip_verify {
-	[[ "$1" =~ '^([0-9]{1,3}\.){3}[0-9]{1,3}$' ]]
+	# Without the port is_ip_address allows
+	[[ "$1" != *:* ]] && is_ip_address -4 -- "$1"
 }
 
 # --- Network discovery ---
@@ -593,14 +594,21 @@ def name_matches($value):
 	  or (($stored | contains(".") | not) and ($wanted | contains(".")) and $stored == ($wanted | shortname))
 	  or (($stored | contains(".")) and ($wanted | contains(".") | not) and ($stored | shortname) == $wanted);
 
+# A device's own id wins: a second card of host nuc is "nuc-2", with the same hostname.
+# An id prefix only counts when nothing matches outright, so "nuc" finds nuc next to nuc2.
 .devices
-| map(select(
+| map(select((.id // "" | ascii_downcase) == ($query | ascii_downcase))) as $by_id
+| if ($by_id | length) == 1 then $by_id else
+map(select(
 	(.mac | ascii_downcase) == ($query | normmac)
 	or name_matches(.hostname)
 	or (.last_ip // "") == $query
 	or name_matches(.id)
-	or ((.id // "" | ascii_downcase) | startswith($query | ascii_downcase))
-))
+)) as $exact
+| if ($exact | length) > 0 then $exact
+  else map(select((.id // "" | ascii_downcase) | startswith($query | ascii_downcase)))
+  end
+end
 JQ
 }
 
@@ -655,17 +663,22 @@ function mac_add {
 		| ($incoming | del(.network_ids)) as $payload
 		| ($incoming.mac | ascii_downcase) as $mac
 		| (.devices | map(.mac | ascii_downcase) | index($mac)) as $idx
+		| (.devices | map(.id)) as $ids
+		# Another network card of the same host needs an id of its own
+		| ([$base_id, (range(2; 100) | "\($base_id)-\(.)")]
+			| map(select(. as $id | ($ids | index($id)) == null)) | .[0]) as $new_id
 		| if $idx == null then
 			.devices += [($payload + {
 				network_ids: $cur_ids,
-				id: $base_id,
+				id: $new_id,
 				created_at: $now,
 				updated_at: $now
 			})]
 		else
 			.devices[$idx] |= (
 				. as $orig
-				| . + $payload
+				# Adding by MAC finds no name or address; keep the known ones
+				| . + ($payload | with_entries(select(.value != null)))
 				| .network_ids = ((($orig.network_ids // []) + $cur_ids) | unique)
 				| .updated_at = $now
 			)
@@ -878,6 +891,7 @@ function mac_status {
 			'.devices[] | select((.network_ids // []) | index($network) != null) | [.hostname // "-", .mac, .last_ip // "-", .network_name // "-", .id] | @tsv' <<< "$data")}")
 	fi
 
+	rows=("${(@)rows:#}")
 	if (( ! ${#rows} )); then
 		print $'STATUS\tHOSTNAME\tMAC\tLAST_IP\tNETWORK\tID' | print_tsv_table
 		return 0
@@ -926,6 +940,7 @@ function mac_edit {
 		-mac:=f_mac \
 		-network:=f_network \
 		|| return 1
+	zopt_values f_hostname f_id f_ip f_mac f_network
 
 	local data matches count device key when network_id new_id
 	data="$(_json_read)" || return 1
@@ -942,24 +957,14 @@ function mac_edit {
 
 	# No field flags → open just this device in $EDITOR.
 	if (( ! ${#f_hostname} && ! ${#f_id} && ! ${#f_ip} && ! ${#f_mac} && ! ${#f_network} )); then
-		local tmp editor
-		tmp="$(mktemp --suffix=.json)" || return 1
-		jaq 'del(._uuid)' <<< "$device" > "$tmp"
-		editor="${EDITOR:-${VISUAL:-vi}}"
-		"$editor" "$tmp" || { rm -f "$tmp"; return 1; }
-
-		if ! jaq -e 'type == "object" and (.mac | type == "string")' "$tmp" >/dev/null 2>&1; then
-			rm -f "$tmp"
-			print_fn -e "Edited JSON must be an object with a string 'mac' field; not saving."
+		local REPLY
+		json_edit "$device" 'type == "object" and (.mac | type == "string")' || {
+			(( $? == 2 )) && print_fn -e "Edited JSON must be an object with a string 'mac' field; not saving."
 			return 1
-		fi
+		}
 
-		local new_device
-		new_device="$(jaq --arg now "$(now)" 'del(._uuid) | .updated_at = $now' "$tmp")"
-		rm -f "$tmp"
-
-		jaq --arg key "$key" --argjson new "$new_device" \
-			'.devices |= map(if .mac == $key then $new else . end)' <<< "$data" | _json_write || return 1
+		jaq --arg key "$key" --argjson new "$REPLY" --arg now "$(now)" \
+			'.devices |= map(if .mac == $key then $new + {updated_at: $now} else . end)' <<< "$data" | _json_write || return 1
 		print_fn -s "Updated '$query'."
 		return
 	fi
@@ -979,6 +984,10 @@ function mac_edit {
 		local new_mac="${f_mac[-1]}"
 		mac_verify "$new_mac" || { print_fn -e "Invalid MAC address: %s" "$new_mac"; return 1; }
 		f_mac[-1]="$(mac_normalize "$new_mac")"
+	fi
+
+	if (( ${#f_ip} )) && [[ -n "${f_ip[-1]}" ]]; then
+		ip_verify "${f_ip[-1]}" || { print_fn -e "Invalid IP address: %s" "${f_ip[-1]}"; return 1; }
 	fi
 
 	if (( ${#f_network} )); then
@@ -1062,6 +1071,11 @@ function mac_sync {
 		print -r -- "$decrypted" | _json_write || return 1
 		print_fn -s "Pulled from cloud: %s → %s" "$CLOUD_PATH" "$MAC_FILE_PATH"
 	else
+		# A missing store reads as an empty one, which would wipe the cloud copy.
+		[[ -s "$MAC_FILE_PATH" ]] || {
+			print_fn -e "No local store to push: %s" "$MAC_FILE_PATH"
+			return 1
+		}
 		local data; data="$(_json_read)" || return 1
 		print -r -- "$data" | jstore_encrypt "$CLOUD_PATH" || return 1
 		print_fn -s "Pushed to cloud: %s → %s" "$MAC_FILE_PATH" "$CLOUD_PATH"

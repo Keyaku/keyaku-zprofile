@@ -25,11 +25,11 @@ esac
 [[ -d "$lib_dir"  ]] || { >&2 print "lib/ not found: $lib_dir"; exit 2 }
 [[ -d "$comp_dir" ]] || { >&2 print "completions/ not found: $comp_dir"; exit 2 }
 
-# 1. Extract function names from lib/core/ and lib/interactive/ (skip lib/login/ if empty).
+# 1. Extract function names from lib/ (not lib/script/, which only scripts load).
 #    Matches:  function NAME {  |  function NAME ()  |  NAME () {
 local -aU lib_funcs
 local file line name=
-for file in "$lib_dir"/{core,interactive,login}/*.zsh(N); do
+for file in "$lib_dir"/{{core,interactive,login}/*.zsh,util/[^.]##}(N.); do
 	while IFS= read -r line; do
 		# Strip leading whitespace so indented definitions match.
 		line="${line##[[:space:]]##}"

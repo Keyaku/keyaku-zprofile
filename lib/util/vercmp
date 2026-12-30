@@ -1,0 +1,31 @@
+# Compares two dotted numeric versions. Returns 0 if equal, 1 if $1 is newer, 2 if
+# $2 is newer, 3 if either isn't a dotted number (e.g. 1.2rc1)
+function vercmp {
+	check_argc $# 2 2 || return 3
+
+	local ver
+	for ver; do
+		[[ "$ver" =~ '^[0-9]+(\.[0-9]+)*$' ]] || { print_fn -e "Not a dotted number: '%s'" "$ver"; return 3 }
+	done
+
+	local -a ver1=("${(s:.:)1}") ver2=("${(s:.:)2}")
+	local -i i
+
+	# Pad ver1 with zeros to match ver2 length
+	for ((i=${#ver1}+1; i<=${#ver2}; i++)); do
+		ver1[i]=0
+	done
+
+	for ((i=1; i<=${#ver1}; i++)); do
+		# Pad ver2 with zeros if necessary
+		[[ -z ${ver2[i]} ]] && ver2[i]=0
+
+		if (( 10#${ver1[i]} > 10#${ver2[i]} )); then
+			return 1
+		elif (( 10#${ver1[i]} < 10#${ver2[i]} )); then
+			return 2
+		fi
+	done
+
+	return 0
+}

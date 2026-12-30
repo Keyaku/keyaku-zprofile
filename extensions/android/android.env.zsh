@@ -32,7 +32,7 @@ if ! whatami Android; then
 			# Contrary to search results, do NOT set this path as ANDROID_SDK_ROOT. Set it as ANDROID_HOME:
 			export ANDROID_HOME="${ANDROID_ROOT}"/sdk
 			# Pick the latest NDK version found (tests non-empty directories)
-			local -a ndk_dirs=("$ANDROID_ROOT/sdk/ndk"/*(OnFN/[1]))
+			local -a ndk_dirs=("$ANDROID_ROOT/sdk/ndk"/*(nOnFN/[1]))
 			if [[ -n "${ndk_dirs[1]}" ]]; then
 				export ANDROID_NDK_ROOT="${ndk_dirs[1]}"
 				addpath "$ANDROID_NDK_ROOT"
@@ -42,9 +42,7 @@ if ! whatami Android; then
 			#export _JAVA_OPTIONS+=-Djava.util.prefs.userRoot="$XDG_CONFIG_HOME"/java
 
 			# Platform tools override the system installation, but go after
-			# ~/.local/bin: its adb and fastboot are the wrappers. Non-login shells
-			# may not have ~/.local/bin in PATH yet (.zprofile adds it).
-			haspath "$HOME/.local/bin" || addpath 1 "$HOME/.local/bin"
+			# ~/.local/bin (added by zstages/env): its adb and fastboot are the wrappers.
 			if [[ -d "$ANDROID_HOME"/platform-tools ]]; then
 				path=(${path:#$ANDROID_HOME/platform-tools})
 				local -i bin_idx=${path[(Ie)$HOME/.local/bin]}
@@ -55,7 +53,7 @@ if ! whatami Android; then
 		if (( ${+commands[adb]} )); then
 			# Prevent adb from using user's home directory
 			alias adb="HOME=$ANDROID_ROOT ${commands[adb]}"
-			alias fastboot="HOME=$ANDROID_ROOT ${commands[fastboot]}"
+			(( ${+commands[fastboot]} )) && alias fastboot="HOME=$ANDROID_ROOT ${commands[fastboot]}"
 
 			# Start Shizuku on connected device (non-root)
 			alias shizuku-start='adb shell sh /sdcard/Android/data/moe.shizuku.privileged.api/start.sh'

@@ -1,0 +1,61 @@
+# Start a spinner and funnel the shell's stdout/stderr through it. No-op on a
+# non-TTY stderr.
+#   spinner_start [-s STYLE] [MESSAGE]
+function spinner_start {
+	(( ${+_SPINNER_FRAMES} )) || _spinner_setup
+
+	local -a o_style o_help
+	zparseopts -D -F -K -- \
+		{s,-style}:=o_style \
+		{h,-help}=o_help \
+	|| return 2
+	zopt_values o_style
+	if (( ${#o_help} )); then
+		print -l "Usage: ${funcstack[1]} [-s STYLE] [MESSAGE]" >&2
+		return 0
+	fi
+
+	# Stop a previous, still-running spinner first.
+	[[ "${_SPINNER_TTY-}" == 1 ]] && spinner_stop 130 ''
+
+	local style=${o_style[-1]:-$SPINNER_STYLE}
+	[[ -n "${_SPINNER_FRAMES[$style]}" ]] || style=dots
+	local message=${1:-Working}
+
+	# Bail out cleanly when not attached to a terminal.
+	if [[ ! -t 2 ]]; then
+		_SPINNER_TTY=0
+		return 0
+	fi
+
+	# Rendezvous FIFO. On any setup failure, degrade to the inert path.
+	local fifo
+	fifo=$(mktemp -u "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/spinner.XXXXXX") || { _SPINNER_TTY=0; return 0; }
+	mkfifo -m 600 "$fifo" 2>/dev/null || { _SPINNER_TTY=0; return 0; }
+
+	# Save the real stdout/stderr; the renderer draws to the saved stderr.
+	exec {_SPINNER_O1}>&1 {_SPINNER_O2}>&2
+
+	# Launch the renderer reading the FIFO. Disowned, or a plain `wait` for the
+	# caller's own jobs would also wait for it, forever.
+	setopt localoptions no_monitor no_notify
+	_spinner_render "$style" "$message" $_SPINNER_O2 < "$fifo" &!
+	_SPINNER_PID=$!
+
+	# Open the write end (unblocks the renderer's FIFO open), then unlink the
+	# path — both ends keep it alive.
+	exec {_SPINNER_FD}> "$fifo"
+	rm -f "$fifo"
+
+	# Funnel everything the caller prints into the renderer.
+	exec 1>&$_SPINNER_FD 2>&$_SPINNER_FD
+	_SPINNER_TTY=1
+
+	# Restore fds even if the block is interrupted with Ctrl-C.
+	_SPINNER_HAD_TRAPINT=$(( $+functions[TRAPINT] ))
+	_SPINNER_OLD_TRAPINT=${functions[TRAPINT]}
+	TRAPINT() {
+		spinner_stop 130 ''
+		return $(( 128 + ${1:-2} ))
+	}
+}

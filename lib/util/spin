@@ -1,0 +1,67 @@
+# Run a command under a spinner, printing a success/failure line when done.
+#   spin [-s STYLE] [-m DONE_MSG] MESSAGE -- cmd args...
+# The command's stdout/stderr interleave above the spinner (see header); the
+# `always {}` block guarantees fd restore on any exit path. Returns the
+# command's exit status.
+function spin {
+	(( ${+_SPINNER_FRAMES} )) || _spinner_setup
+
+	local -a o_style o_done o_help
+	zparseopts -D -F -K -- \
+		{s,-style}:=o_style \
+		{m,-message}:=o_done \
+		{h,-help}=o_help \
+	|| return 2
+	zopt_values o_style o_done
+
+	local -ra usage=(
+		"Usage: ${funcstack[1]} [-s STYLE] [-m DONE_MSG] MESSAGE -- CMD [ARG...]"
+		"  -s, --style=NAME     Spinner style (default: \$SPINNER_STYLE)"
+		"  -m, --message=TEXT   Final-line message (default: MESSAGE)"
+		"  -h, --help           Show this help and the available styles"
+	)
+	if (( ${#o_help} )); then
+		print -l $usage >&2
+		print -- "  Styles: ${(ok)_SPINNER_FRAMES}" >&2
+		return 0
+	fi
+
+	# Split MESSAGE ... -- CMD ...
+	local -a head cmd
+	local seen_sep=0 arg
+	for arg in "$@"; do
+		if (( seen_sep )); then
+			cmd+=("$arg")
+		elif [[ "$arg" == -- ]]; then
+			seen_sep=1
+		else
+			head+=("$arg")
+		fi
+	done
+
+	if (( ! seen_sep )) || (( ${#cmd} == 0 )); then
+		print -l $usage >&2
+		return 2
+	fi
+
+	local message="${(j: :)head}"
+	[[ -n "$message" ]] || message='Working'
+	local done_msg=${o_done[-1]:-$message}
+	local style=${o_style[-1]:-$SPINNER_STYLE}
+
+	# Non-TTY: run plainly, no animation, no residue.
+	if [[ ! -t 2 ]]; then
+		"${cmd[@]}"
+		return $?
+	fi
+
+	local -i code=0
+	{
+		spinner_start -s "$style" "$message"
+		"${cmd[@]}"
+		code=$?
+	} always {
+		spinner_stop $code "$done_msg"
+	}
+	return $code
+}

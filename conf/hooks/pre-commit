@@ -5,9 +5,11 @@
 #   1. `zsh -n` syntax check on every staged zsh file / entry point.
 #   2. Startup smoke test: spawn `zsh -i -c exit` with ZDOTDIR pointing at
 #      the repo so the full startup chain (lib/core → zstages/env → … →
-#      zstages/rc) is exercised. Any nonzero exit fails the commit.
+#      zstages/rc) is exercised. A nonzero exit fails the commit, and so does
+#      an error zsh reports in one of the repo's files, which doesn't change the exit.
 #      Skip with PRE_COMMIT_NO_STARTUP=1.
-#   3. Completions drift check (only when lib/ or completions/ touched).
+#   3. Tests of the helpers in lib/ (only when lib/ or conf/tests/ touched).
+#   4. Completions drift check (only when lib/ or completions/ touched).
 #
 # POSIX sh so it runs even when the git client itself is in a Flatpak
 # sandbox (e.g. VSCode's git extension); anything needing zsh is re-exec'd
@@ -40,7 +42,7 @@ run_host() {
 # 1. Syntax check (zsh -n) on staged zsh files.
 # -----------------------------------------------------------------------
 staged_zsh=$(git diff --cached --name-only --diff-filter=ACMR | \
-	grep -E '(\.zsh$|^\.z(shenv|profile|shrc|login|logout)$|^lib/|^zstages/|^extensions/)' || true)
+	grep -E '(\.zsh$|^\.z(shenv|profile|shrc|login|logout)$|^completions/(scripts/)?_|^lib/util/)' || true)
 
 if [ -n "$staged_zsh" ]; then
 	existing=""
@@ -49,8 +51,9 @@ if [ -n "$staged_zsh" ]; then
 	done
 
 	if [ -n "$existing" ]; then
-		# shellcheck disable=SC2086
-		if ! run_host zsh -n $existing; then
+		# One at a time: `zsh -n A B` only checks A, with B as its argument
+		# shellcheck disable=SC2016,SC2086
+		if ! run_host zsh -fc 'rc=0; for f; do zsh -n "$f" || rc=1; done; exit $rc' zsh $existing; then
 			{
 				echo ""
 				echo "pre-commit: zsh syntax errors in staged files (see above)."
@@ -66,14 +69,23 @@ fi
 # -----------------------------------------------------------------------
 if [ "${PRE_COMMIT_NO_STARTUP:-0}" != "1" ]; then
 	smoke_log=$(mktemp)
-	if run_host env ZDOTDIR="$repo_root" ZSH_PROFILE_BENCHMARK= ZSH_PROFILE_DEBUG= \
-			zsh -i -c 'exit 0' >"$smoke_log" 2>&1; then
-		rm -f "$smoke_log"
+	# By hand: /etc/zsh/zshenv may point ZDOTDIR back at the installed copy, which
+	# isn't this one in a worktree or a second clone
+	# shellcheck disable=SC2016
+	if run_host env ZSH_PROFILE_BENCHMARK= ZSH_PROFILE_DEBUG= \
+			zsh -f -i -c 'export ZDOTDIR=$1; shift; source "$ZDOTDIR/.zshenv"; source "$ZDOTDIR/.zshrc"; exit 0' \
+			zsh "$repo_root" >"$smoke_log" 2>&1; then
+		rc=0
+		! grep -F "$repo_root/" "$smoke_log" | grep -qE '^/[^ ]*:[0-9]+: ' || rc=1
 	else
 		rc=$?
+	fi
+	if [ "$rc" -eq 0 ]; then
+		rm -f "$smoke_log"
+	else
 		{
 			echo ""
-			echo "pre-commit: startup smoke test failed (exit $rc). Output:"
+			echo "pre-commit: startup smoke test failed (status $rc). Output:"
 			echo "---"
 			cat "$smoke_log"
 			echo "---"
@@ -86,10 +98,24 @@ if [ "${PRE_COMMIT_NO_STARTUP:-0}" != "1" ]; then
 fi
 
 # -----------------------------------------------------------------------
-# 3. Completions drift check.
+# 3. Tests of the helpers, when lib/ or the tests changed.
+# -----------------------------------------------------------------------
+if git diff --cached --name-only | grep -qE '^(lib|conf/tests)/'; then
+	if ! run_host zsh -f "$repo_root/conf/tests/util.zsh" >/dev/null; then
+		{
+			echo ""
+			echo "pre-commit: helper tests failed (see above)."
+			echo "Bypass with: git commit --no-verify"
+		} >&2
+		exit 1
+	fi
+fi
+
+# -----------------------------------------------------------------------
+# 4. Completions drift check.
 # -----------------------------------------------------------------------
 if git diff --cached --name-only --diff-filter=ACMR | \
-		grep -qE '^(lib/.*\.zsh|completions/_.+|completions/\.skip)$'; then
+		grep -qE '^(lib/.+|completions/_.+|completions/\.skip)$'; then
 	if ! run_host zsh "$checker" -q; then
 		{
 			echo ""

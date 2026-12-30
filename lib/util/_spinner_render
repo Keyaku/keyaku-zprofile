@@ -1,0 +1,38 @@
+# Internal: the renderer. Owns the terminal. Reads the caller's output from its
+# stdin (the FIFO) and draws to the real tty (fd passed as $3). Relays complete
+# lines above the spinner and animates on a timer in between.
+#   $1 = style   $2 = message   $3 = tty fd
+function _spinner_render {
+	emulate -L zsh
+	zmodload zsh/system 2>/dev/null
+	local style=$1 message=$2
+	local -i tty=$3
+	local -a frames=( ${(s: :)_SPINNER_FRAMES[$style]} )
+	local -F interval=${_SPINNER_INTERVALS[$style]:-0.1}
+	local green=${fg[green]:-} reset=${reset_color:-}
+	local -i i=1 ret
+	local buf='' chunk line
+
+	printf '\e[?25l' >&$tty                 # hide cursor
+	while true; do
+		sysread -t $interval chunk
+		ret=$?
+		if (( ret == 0 )); then             # data: relay complete lines
+			buf+=$chunk
+			while [[ $buf == *$'\n'* ]]; do
+				line=${buf%%$'\n'*}
+				buf=${buf#*$'\n'}
+				printf '\r\e[0K%s\n' "$line" >&$tty
+			done
+			# redraw the spinner immediately so it never disappears
+			printf '\r%s%s%s %s\e[0K' "$green" "${frames[i]}" "$reset" "$message" >&$tty
+		elif (( ret == 4 )); then           # timeout: advance a frame
+			printf '\r%s%s%s %s\e[0K' "$green" "${frames[i]}" "$reset" "$message" >&$tty
+			(( i = i % ${#frames} + 1 ))
+		else                                # EOF (5) / error: flush + leave
+			[[ -n $buf ]] && printf '\r\e[0K%s\n' "$buf" >&$tty
+			break
+		fi
+	done
+	printf '\r\e[0K\e[?25h' >&$tty          # wipe row, restore cursor
+}

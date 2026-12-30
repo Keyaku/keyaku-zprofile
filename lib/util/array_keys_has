@@ -1,0 +1,13 @@
+# Check if defined associative array $1 contains key(s) ${@:2}
+function array_keys_has {
+	if ! is_associative_array "$1"; then
+		print -u2 "not an associative array: '$1'"
+		return 1
+	fi
+
+	local -a _array_has_values=("${(@Pk)1}")
+	local -a args=("${@:2}")
+	# result is any element(s) left subtracted from the following operation
+	args=("${(@)args:|_array_has_values}")
+	(( 0 == ${#args} ))
+}

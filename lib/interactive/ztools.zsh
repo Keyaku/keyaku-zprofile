@@ -14,11 +14,11 @@ function zsource {
 		"\t[-h|--help]          : Print this help message"
 		"\t[-v] / [-q]          : Increase / Decrease verbosity"
 		"\t[-a|--all]           : Reload everything (except plugins)"
-		"\t[-L|--libraries]     : Reload all files under \$ZDOTDIR/lib/"
+		"\t[-L|--libraries]     : Reload \$ZDOTDIR/lib/{core,interactive,login}/"
 		"\t[-l|--login]         : Reload zstages/profile/ and zstages/login/"
 		"\t[-i|--interactive]   : Reload zstages/rc/"
 		"\t[-f|--functions] [NAME...] : Reload all or named functions under \$ZSH_CUSTOM/functions/"
-		"\t[-e|--extensions] [NAME...] : Reload all or named extensions under \$ZDOTDIR/extensions/"
+		"\t[-e|--extensions] [NAME...] : Reload all enabled or the named extensions under \$ZDOTDIR/extensions/"
 		"\t[-p|--plugin] NAME... : Reload named plugin(s). Can be combined with -a"
 	)
 
@@ -29,7 +29,7 @@ function zsource {
 	local -i f_func=0 f_ext=0 f_plugin=0
 	local -i verbosity=0
 	local -A flag_names=([f]="" [e]="" [p]="")
-	local current_flag=""
+	local current_flag="" arg char
 
 	local -a _args=("$@")
 	local -a _expanded=()
@@ -37,7 +37,6 @@ function zsource {
 	# Expand aggregated flags (e.g. -Lli into -L -l -i)
 	for arg in $_args; do
 		if [[ "$arg" == -[^-]?* ]]; then
-			local char
 			for char in ${(s::)arg#-}; do
 				_expanded+=("-$char")
 			done
@@ -105,23 +104,28 @@ function zsource {
 	local -aU _plugins=()
 	local -aU func_dirs=()  # populated if f_func is set
 
-	# Libraries
+	# Libraries (lib/script is only for the scripts that source it)
 	if (( f_lib )); then
-		_libraries=("$ZDOTDIR"/lib/**/*.zsh(-.DN))
+		_libraries=("$ZDOTDIR"/lib/(core|interactive|login)/*.zsh(N-.))
 	fi
 
-	# Login
-	if (( f_login )); then
-		_profiles+=(
-			"$ZDOTDIR"/zstages/profile/*.zsh(-.DN)
-			"$ZDOTDIR"/zstages/login/*.zsh(-.DN)
-		)
-	fi
-
-	# Interactive
-	if (( f_interactive )); then
-		_profiles+=("$ZDOTDIR"/zstages/rc/*.zsh(-.DN))
-	fi
+	# Login and interactive stages, with the user's overlay merged in like
+	# _zsh_source_dir does
+	local -a _stages=()
+	(( f_login )) && _stages+=(profile login)
+	(( f_interactive )) && _stages+=(rc)
+	local _stage _file
+	local -A _stage_files
+	for _stage in $_stages; do
+		_stage_files=()
+		for _file in "$ZDOTDIR"/{zstages,user}/$_stage/*.zsh(N-.); do
+			[[ "${_file:t}" == *.sync-conflict-* ]] && continue
+			_stage_files[${_file:t}]=$_file
+		done
+		for _file in ${(ok)_stage_files}; do
+			_profiles+=("$_stage_files[$_file]")
+		done
+	done
 
 	# Functions
 	if (( f_func )); then
@@ -142,7 +146,9 @@ function zsource {
 		if (( ${#ext_names} )); then
 			_extensions=("$ZDOTDIR"/extensions/(${(j:|:)~ext_names})/*.(env|plugin).zsh(-.N))
 		else
-			_extensions=("$ZDOTDIR"/extensions/(*~example)/*.(env|plugin).zsh(-.N))
+			for _file in "$ZDOTDIR"/extensions/(*~example)/*.(env|plugin).zsh(-.N); do
+				zstyle -T ":zprofile:extensions:${_file:h:t}" enabled && _extensions+=("$_file")
+			done
 		fi
 	fi
 

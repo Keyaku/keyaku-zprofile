@@ -1,10 +1,5 @@
 (( $+commands[docker] )) || return
 
-# Standardized $0 handling
-# https://zdharma-continuum.github.io/Zsh-100-Commits-Club/Zsh-Plugin-Standard.html#zero-handling
-0="${${ZERO:-${0:#$ZSH_ARGZERO}}:-${(%):-%N}}"
-0="${${(M)0:#/*}:-$PWD/$0}"
-
 # Container engine used by the helpers below that work with both (podman wins when installed)
 typeset -g DOCKER_ENGINE=${${commands[podman]:+podman}:-docker}
 
@@ -18,15 +13,22 @@ if (( ! $+commands[podman] )); then
 		_comps[docker]=_docker
 	fi
 
-	{
-		# `docker completion` is only available from 23.0.0 on
-		# docker version returns `Docker version 24.0.2, build cb74dfcd85`
-		# with `s:,:` remove the comma after the version, and select third word of it
-		autoload -Uz is-at-least
-		if is-at-least 23.0.0 ${${(s:,:z)"$(command docker --version)"}[3]}; then
-			command docker completion zsh | tee "$ZSH_CACHE_DIR/completions/_docker" > /dev/null
-		fi
-	} &|
+	# Regenerate it in the background when docker changed. Renamed into place, since
+	# another shell's compinit may be reading it.
+	if [[ ! -s "$ZSH_CACHE_DIR/completions/_docker" || "$commands[docker]" -nt "$ZSH_CACHE_DIR/completions/_docker" ]]; then
+		{
+			# `docker completion` is only available from 23.0.0 on
+			# docker version returns `Docker version 24.0.2, build cb74dfcd85`
+			# with `s:,:` remove the comma after the version, and select third word of it
+			autoload -Uz is-at-least
+			if is-at-least 23.0.0 ${${(s:,:z)"$(command docker --version)"}[3]}; then
+				() {
+					mkdir -p "${1:h}"
+					command docker completion zsh >| "$1.$$" && mv -f "$1.$$" "$1" || rm -f "$1.$$"
+				} "$ZSH_CACHE_DIR/completions/_docker"
+			fi
+		} &|
+	fi
 
 	# Checks current credention helper, fetching one if necessary
 	function docker-get-credhelper {
@@ -34,7 +36,7 @@ if (( ! $+commands[podman] )); then
 		local -r credhelper_api="api.github.com/repos/${credhelper_repo}/releases"
 		local -r DOCKER_CACHE="${XDG_CACHE_HOME}/docker"
 		[[ -d "${DOCKER_CACHE}" ]] || mkdir -p "${DOCKER_CACHE}"
-		curl -o "${DOCKER_CACHE}/credhelper-releases.json" -s https://${credhelper_api}/latest || return $?
+		curl -f -o "${DOCKER_CACHE}/credhelper-releases.json" -sS https://${credhelper_api}/latest || return $?
 
 		# 1. Define credential store
 		local -ra credhelper_valid=("pass" "secretservice" "osxkeychain" "wincred")
@@ -67,12 +69,15 @@ if (( ! $+commands[podman] )); then
 		# If not, fetch latest release
 		local arch
 		case "$(uname -m)" in
-			arm* ) arch=arm64 ;;
+			aarch64 | arm64 ) arch=arm64 ;;
+			armv7* | armv8l ) arch=armv7 ;;
+			armv6* ) arch=armv6 ;;
 			* ) arch=amd64 ;;
 		esac
 		local kernel="$(uname -s | tr '[:upper:]' '[:lower:]')"
 		local asset_name="docker-credential-${credstore}-${latest_version}.${kernel}-${arch}"
-		jq -r '.assets[] | select(.name | contains ("'${asset_name}'"))' "${DOCKER_CACHE}/credhelper-releases.json" > "${DOCKER_CACHE}/credhelper-asset.json"
+		# The whole name: the release also has a .sbom.json and more for each binary
+		jq -r --arg name "$asset_name" '.assets[] | select(.name == $name)' "${DOCKER_CACHE}/credhelper-releases.json" > "${DOCKER_CACHE}/credhelper-asset.json"
 		if [[ ! -s "${DOCKER_CACHE}/credhelper-asset.json" ]]; then
 			print_fn -e "Asset '$asset_name' not found"
 			return 1
@@ -80,8 +85,13 @@ if (( ! $+commands[podman] )); then
 
 		echo "Downloading latest docker-credential-${credstore}..."
 		local browser_download_url="$(jq -r '.browser_download_url' "${DOCKER_CACHE}/credhelper-asset.json")"
-		curl -L -o "$HOME/.local/bin/docker-credential-${credstore}" "${browser_download_url}"
-		chmod ug+x "$HOME/.local/bin/docker-credential-${credstore}"
+		local -r target="$HOME/.local/bin/docker-credential-${credstore}"
+		if ! curl -fL -o "$target.part" "${browser_download_url}"; then
+			rm -f "$target.part"
+			print_fn -e "Download failed: ${browser_download_url}"
+			return 1
+		fi
+		chmod ug+x "$target.part" && mv -f "$target.part" "$target" || return 1
 
 		# Cleanup
 		rm -f "${DOCKER_CACHE}"/credhelper-*.json
@@ -91,10 +101,6 @@ if (( ! $+commands[podman] )); then
 
 	# Sets environment for Docker
 	function docker-set-env {
-		if ! command-has systemctl-service-path; then
-			zsource -L
-		fi
-
 		### If rootless binaries exist, prefer those over rootful
 		if has_user_systemd && systemctl-service-path --user docker &>/dev/null; then
 			### Set important environment variables
@@ -117,7 +123,7 @@ if (( ! $+commands[podman] )); then
 		else
 			### Set important environment variables
 			DOCKER_BIN="$(sysbinpath docker 2>/dev/null)"
-			DOCKER_HOME="/usr/local/docker"
+			export DOCKER_HOME="${DOCKER_HOME:-/usr/local/docker}"
 			unset DOCKER_HOST
 		fi
 	}
@@ -183,7 +189,10 @@ if (( ! $+commands[podman] )); then
 			mkdir -p "$DOCKER_BIN"
 		fi
 		echo "Fetching and executing Docker rootless install script..."
-		curl -fsSL https://get.docker.com/rootless | DOCKER_BIN="${DOCKER_BIN}" sh $@ || return $?
+		(
+			setopt pipefail
+			curl -fsSL https://get.docker.com/rootless | DOCKER_BIN="${DOCKER_BIN}" sh -s -- "$@"
+		) || return $?
 		docker-set-env
 
 		echo "Exposing privileged ports..."
@@ -208,7 +217,7 @@ if (( ! $+commands[podman] )); then
 		)
 
 		## Setup func opts
-		local f_help f_full f_quiet
+		local f_help f_full f_daemon
 		zparseopts -D -F -K -- \
 			{h,-help}=f_help \
 			{f,-full}=f_full \
@@ -273,120 +282,6 @@ if (( ! $+commands[podman] )); then
 		docker-rootless-install
 	}
 
-	# Docker socket creation
-	function docker-socket-tls {
-		local PATH_pass=/tmp/ca_passphrase
-		local pass
-		local SIGNALS=(HUP INT QUIT KILL TERM)
-
-		cleanup() {
-			local retval=${1:-0}
-
-			trap - ${SIGNALS[@]}
-			rm -f $PATH_pass
-
-			return $retval
-		}
-		trap 'cleanup 1' ${SIGNALS[@]}
-
-		# Setting up directories
-		local DOCKER_CERT_PATH="$DOCKER_HOME/certs"
-		if [[ ! -d "$DOCKER_CERT_PATH" ]]; then
-			mkdir -p "$DOCKER_CERT_PATH"
-
-			# Ask for passphrase
-			touch $PATH_pass
-			chmod 600 $PATH_pass
-			printf "Enter PEM pass phrase: "
-			read -s pass && echo $pass >> $PATH_pass
-			unset pass
-			echo $pass
-
-			echo "Creating server certificates..."
-			# Create new CA
-			openssl genrsa -aes256 -out $DOCKER_CERT_PATH/ca-key.pem -passout file:$PATH_pass 4096 || return 1
-			openssl req -new -x509 -days 365 -key $DOCKER_CERT_PATH/ca-key.pem -sha256 -out $DOCKER_CERT_PATH/ca.pem -passin file:$PATH_pass \
-				-subj "/C=PT/ST=Lisbon/L=Lisbon/O=Sarmento/OU=IT Department" || return 1
-
-			# Create server CSR
-			openssl genrsa -out $DOCKER_CERT_PATH/server-key.pem 4096 || return 1
-			openssl req -subj "/CN=$HOST" -sha256 -new -key $DOCKER_CERT_PATH/server-key.pem -out server.csr || return 1
-
-			# Sign public key with CA
-			echo subjectAltName = DNS:$HOST,IP:127.0.0.1 >> extfile.cnf
-			echo extendedKeyUsage = serverAuth >> extfile.cnf
-			openssl x509 -req -days 365 -sha256 -in server.csr -CA $DOCKER_CERT_PATH/ca.pem -CAkey $DOCKER_CERT_PATH/ca-key.pem \
-				-CAcreateserial -out $DOCKER_CERT_PATH/server-cert.pem -passin file:$PATH_pass -extfile extfile.cnf || return 1
-
-			echo "Creating client certificates..."
-			# Create client key and CSR
-			openssl genrsa -out $DOCKER_CERT_PATH/key.pem 4096 || return 1
-			openssl req -subj '/CN=client' -new -key $DOCKER_CERT_PATH/key.pem -out client.csr || return 1
-			echo extendedKeyUsage = clientAuth > extfile-client.cnf
-
-			# Generate certificate
-			openssl x509 -req -days 365 -sha256 -in client.csr -CA $DOCKER_CERT_PATH/ca.pem -CAkey $DOCKER_CERT_PATH/ca-key.pem \
-				-CAcreateserial -out $DOCKER_CERT_PATH/cert.pem -passin file:$PATH_pass -extfile extfile-client.cnf || return 1
-
-			echo "Setting up service..."
-			# Clean up
-			rm client.csr server.csr extfile.cnf extfile-client.cnf
-			chmod 0400 $DOCKER_CERT_PATH/{ca-key,key,server-key}.pem
-			chmod 0444 $DOCKER_CERT_PATH/{ca,server-cert,cert}.pem
-		else
-			echo "'$DOCKER_CERT_PATH' already exists. Skipping"
-		fi
-
-		# Setting up service override configuration
-		local PATH_svc="$(systemctl --user cat docker 2>/dev/null | head -n1 | awk '{print $NF}')"
-		if [[ ! -f "${PATH_svc}.d/override.conf" ]]; then
-			mkdir -p "${PATH_svc}.d"
-			cp "$ZDOTDIR/conf/etc/docker/$(get_funcname).conf" ${PATH_svc}.d/override.conf
-		else
-			echo "'${PATH_svc}.d/override.conf' already exists. Skipping"
-		fi
-
-		# Setting up context
-		if ! docker context ls | \grep -q rootless-tls; then
-			echo "Creating context..."
-			docker context create rootless-tls \
-				--docker "host=tcp://0.0.0.0:2376,ca=${DOCKER_CERT_PATH}/ca.pem,cert=${DOCKER_CERT_PATH}/server-cert.pem,key=${DOCKER_CERT_PATH}/server-key.pem" \
-				--description "Rootless TLS context" || return 1
-		else
-			echo "Context 'rootless-tls' already exists. Skipping"
-		fi
-		docker context use rootless-tls
-
-		# Reload systemd settings
-		systemctl --user daemon-reload || return 1
-		systemctl --user restart docker || return 1
-
-		cleanup
-	}
-
-	# SSH socket
-	function docker-socket-ssh {
-		if ! docker context ls | \grep -q rootless-ssh; then
-			docker context create rootless-ssh \
-				--docker "host=ssh://$USER@$HOST" \
-				--description="Rootless SSH context"
-		fi
-
-		if [[ ! -f "$SSH_HOME/config.d/docker.conf" ]]; then
-			# Adding configuration
-			[[ -d "$SSH_HOME/config.d" ]] || mkdir -p "$SSH_HOME/config.d"
-
-			cp "$ZDOTDIR/conf/home/docker/$(get_funcname).conf" $SSH_HOME/config.d/docker.conf
-
-			# Checking if config file exists and contains an Include directive
-			[[ ! -f "$SSH_HOME/config" ]] && touch "$SSH_HOME/config"
-			if ! \grep -q 'Include /home/%u/.local/config/ssh/config.d/*.conf' "$SSH_HOME/config"; then
-				sed -i '1s;^;Include /home/%u/.local/config/ssh/config.d/*.conf\n\n;' "$SSH_HOME/config"
-			fi
-		fi
-
-		docker context use rootless-ssh
-	}
 
 	# Install the btrfs nodatacow watcher + weekly audit for DB docker volumes,
 	# if the Docker daemon root sits on btrfs. Idempotent. Needs sudo.
@@ -458,7 +353,7 @@ else
 		unset DOCKER_HOST # Safety unset
 
 		# Warn user about being in docker group despite using Podman
-		if id -nG "$USER" | grep -qw "docker"; then
+		if (( ${+usergroups[docker]} )); then
 			print -u2 "$(get_funcname): User $USER is currently in group 'docker' despite using Podman."
 			print -u2 "Detach from it using:\n> sudo gpasswd -d \"$USER\" \"docker\""
 		fi
@@ -517,6 +412,19 @@ function docker-get-compose {
 	docker inspect "$@" --format '{{index .Config.Labels "com.docker.compose.project"}}: {{index .Config.Labels "com.docker.compose.project.config_files"}}' 2>/dev/null
 }
 
+# Fills `reply` with the `-f FILE` options for the compose files of CONTAINER. Fails
+# when there are none.
+function _docker_compose_files {
+	local -r files="$(docker inspect "$1" --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' 2>/dev/null)"
+	local file
+	reply=()
+	for file in "${(@s:,:)files}"; do
+		[[ -n "$file" ]] && reply+=(-f "$file")
+	done
+	(( ${#reply} ))
+}
+
+# Pulls the images of each container's compose stack and recreates it
 function docker-upgrade {
 	local -r usage=(
 		"Usage: $(get_funcname) [OPTION...] CONTAINER..."
@@ -545,29 +453,23 @@ function docker-upgrade {
 		echo "Dry-run mode enabled"
 	fi
 
-	local container compose_file running
+	local container
+	local -a reply
 	for container in "$@"; do
-		{ read -r running; read -r compose_file; } < <(docker inspect "$container" \
-			--format $'{{.State.Running}}\n{{index .Config.Labels "com.docker.compose.project.config_files"}}' 2>/dev/null)
-
-		if [[ -z "$compose_file" ]]; then
+		if ! _docker_compose_files "$container"; then
 			print_fn -e "'$container': not found or not part of a compose stack"
 			continue
 		fi
 
-		if [[ "$running" != "true" ]]; then
+		if [[ "$(docker inspect "$container" --format '{{.State.Running}}' 2>/dev/null)" != "true" ]]; then
 			print_fn -w "'$container': not running, skipping"
 			continue
 		fi
 
-		if [[ "$compose_file" == /data/compose/* ]]; then
-			print_fn -w "'$container': managed by Portainer, skipping"
-			continue
-		fi
-
-		$f_dryrun docker compose -f "$compose_file" down &&\
-			$f_dryrun docker compose -f "$compose_file" pull &&\
-			$f_dryrun docker compose -f "$compose_file" up -d
+		# Pull first: a stack that's already down stays down when the pull fails
+		$f_dryrun docker compose $reply pull &&\
+			$f_dryrun docker compose $reply down &&\
+			$f_dryrun docker compose $reply up -d
 	done
 }
 
@@ -586,6 +488,7 @@ function docker-container-cmd {
 		"\t[-n|--name] : Name of the target container"
 		"\t[-a|--alias] : Name of the resulting command/wrapper"
 		"\t[-c|--cmd] : Command to send to the container"
+		"\t[-u|--user] : User to run it as in the container"
 	)
 
 	## Setup func opts
@@ -599,9 +502,10 @@ function docker-container-cmd {
 		{c,-cmd}:=container_cmd \
 		{u,-user}:=container_user \
 		|| return 1
+	zopt_values container_name container_alias container_cmd container_user
 
 	## Help/usage message
-	if (( ! $# )) || [[ "$f_help" ]]; then
+	if [[ "$f_help" ]] || (( ! $# && ! ${#container_name} )); then
 		>&2 print -l $usage
 		[[ "$f_help" ]]; return $?
 	fi
@@ -611,7 +515,7 @@ function docker-container-cmd {
 		container_name="$1"
 		shift
 	else # Otherwise, check if it's a flag
-		[[ "${(t)container_alias}" == *array* ]] && container_name="${container_name[-1]}"
+		[[ "${(t)container_name}" == *array* ]] && container_name="${container_name[-1]}"
 	fi
 
 	# Presume rest of arguments are for container_cmd
@@ -623,8 +527,8 @@ function docker-container-cmd {
 		print_fn -e "requires at least a container name"
 		return 1
 	fi
-	[[ "${(t)container_alias}" == *array* ]] && container_alias="${(q+)container_alias[-1]}" || container_alias="${container_alias:-$container_name}"
-	[[ "${(t)container_cmd}" == *array* ]] && container_cmd="${(q+)container_cmd[-1]}" || container_cmd="${container_cmd:-$container_name}"
+	[[ "${(t)container_alias}" == *array* ]] && container_alias="${container_alias[-1]}" || container_alias="${container_alias:-$container_name}"
+	[[ "${(t)container_cmd}" == *array* ]] && container_cmd="${container_cmd[-1]}" || container_cmd="${container_cmd:-$container_name}"
 
 	# Define the wrapper function. The resolved exec command is baked in;
 	# "$@" is escaped so it stays literal in the function body.
@@ -669,13 +573,12 @@ function docker-container-cmd {
 # When not yet cached, generation runs in the background: the completion appears
 # in the *next* shell, not the current one. A candidate is kept only if it looks
 # like a real completion (a zsh `compdef`/`_fn`, or a bash `complete -F`), else
-# discarded. Commands that ship none silently get nothing. Refresh after a tool
-# upgrade by deleting the cache dir.
+# discarded. Commands that ship none silently get nothing, and are asked again after a
+# week. Refresh after a tool upgrade by deleting the cache dir.
 function docker-container-completion {
 	local alias_name="$1" container="$2"; shift 2
 	local -a cmd=("$@")
 	(( ${#cmd} )) || cmd=("$alias_name")
-	local -r bin="${cmd[-1]}"
 
 	local comp_dir="${ZSH_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/zsh}/completions/container"
 	local zfile="$comp_dir/${alias_name}.zsh"
@@ -709,38 +612,51 @@ function docker-container-completion {
 		return
 	fi
 
+	# Nothing found lately: don't ask the container again from every new shell
+	local -a none=("$comp_dir/$alias_name.none"(N.md-7))
+	(( ${#none} )) && return
+
 	# Not cached: generate in the background so it's ready next shell. Walk the
-	# three sources; keep the first that yields a valid candidate. A flag (not
-	# `return`) ends the walk, since this body runs in a detached subshell.
+	# three sources; keep the first that yields a valid candidate. Written aside and
+	# renamed, so that no other shell sources half a file.
 	[[ -d "$comp_dir" ]] || mkdir -p "$comp_dir"
 	{
-		local got= sub d
+		_docker_container_comp_fetch "$container" "$comp_dir/$alias_name" "${cmd[@]}"
+	} &|
+}
 
+# Tries the three sources above for CMD in CONTAINER, and leaves the completion in
+# BASE.zsh or BASE.bash, or an empty BASE.none
+#   _docker_container_comp_fetch CONTAINER BASE CMD...
+function _docker_container_comp_fetch {
+	local -r container="$1" base="$2" tmp="$2.tmp.$$"; shift 2
+	local -r bin="${@[-1]}"
+	local sub d
+
+	{
 		# 1. Native zsh completion subcommand (cobra `completion`, clap `completions`).
 		for sub (completion completions); do
-			docker exec "$container" "${cmd[@]}" $sub zsh >| "$zfile" 2>/dev/null
-			[[ -n "$(_docker-container-comp-fn "$zfile")" ]] && { got=1; break; }
-			rm -f "$zfile"
+			docker exec "$container" "$@" $sub zsh >| "$tmp" 2>/dev/null
+			[[ -n "$(_docker-container-comp-fn "$tmp")" ]] && { mv -f "$tmp" "$base.zsh"; return }
 		done
 
 		# 2. System-installed zsh completion shipped inside the container.
-		if [[ -z "$got" ]]; then
-			for d (/usr/share/zsh/site-functions /usr/share/zsh/vendor-completions /usr/local/share/zsh/site-functions); do
-				docker exec "$container" cat "$d/_$bin" >| "$zfile" 2>/dev/null
-				[[ -n "$(_docker-container-comp-fn "$zfile")" ]] && { got=1; break; }
-				rm -f "$zfile"
-			done
-		fi
+		for d (/usr/share/zsh/site-functions /usr/share/zsh/vendor-completions /usr/local/share/zsh/site-functions); do
+			docker exec "$container" cat "$d/_$bin" >| "$tmp" 2>/dev/null
+			[[ -n "$(_docker-container-comp-fn "$tmp")" ]] && { mv -f "$tmp" "$base.zsh"; return }
+		done
 
 		# 3. System-installed bash completion (bridged via bashcompinit next shell).
-		if [[ -z "$got" ]]; then
-			for d (/usr/share/bash-completion/completions /etc/bash_completion.d /usr/local/share/bash-completion/completions); do
-				docker exec "$container" cat "$d/$bin" >| "$bfile" 2>/dev/null
-				grep -qE 'complete[[:space:]].*-F[[:space:]]' "$bfile" && { got=1; break; }
-				rm -f "$bfile"
-			done
-		fi
-	} &|
+		for d (/usr/share/bash-completion/completions /etc/bash_completion.d /usr/local/share/bash-completion/completions); do
+			docker exec "$container" cat "$d/$bin" >| "$tmp" 2>/dev/null
+			grep -qE 'complete[[:space:]].*-F[[:space:]]' "$tmp" && { mv -f "$tmp" "$base.bash"; return }
+		done
+
+		# None, if the container could answer at all
+		[[ "$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" == true ]] && : >| "$base.none"
+	} always {
+		rm -f "$tmp"
+	}
 }
 
 # Bridge a container-extracted *bash* completion into zsh, bound to <alias>.
@@ -770,6 +686,20 @@ function _docker-container-comp-fn {
 	print -r -- "$name"
 }
 
+# Lists the files in a volume or directory with their sizes. Volumes are read from a
+# container, since their folder on the host is usually only accessible to root. Fails
+# when anything couldn't be read.
+function _docker_list_files {
+	local -r list='find . -type f -exec stat -c "%s %n" {} +'
+	local files
+	if [[ "$1" == */* ]]; then
+		files="$(cd -- "$1" && eval "$list")" || return 1
+	else
+		files="$(docker run --rm -v "$1:/mnt/src:ro" busybox sh -c "cd /mnt/src && $list")" || return 1
+	fi
+	print -r -- "$files" | LC_ALL=C sort
+}
+
 # Migrate data from a container's volume/bind mount to another volume or directory
 function docker-migrate-volume {
 	local -r usage=(
@@ -792,6 +722,7 @@ function docker-migrate-volume {
 		-src:=f_src \
 		-dst:=f_dst \
 		|| return 1
+	zopt_values f_cname f_src f_dst
 
 	if [[ "$f_help" ]]; then
 		>&2 print -l $usage
@@ -837,7 +768,7 @@ function docker-migrate-volume {
 	while IFS='|' read -r mnt_type mnt_name mnt_source; do
 		[[ -z "$mnt_type" ]] && continue
 		if   [[ "$src_type" == "volume" && "$mnt_type" == "volume" && "$mnt_name"   == "$src" ]] \
-		  || [[ "$src_type" == "bind"   && "$mnt_type" == "bind"   && "$mnt_source" == "$src" ]]; then
+		  || [[ "$src_type" == "bind"   && "$mnt_type" == "bind"   && "${mnt_source:A}" == "$src" ]]; then
 			src_attached=1; break
 		fi
 	done < <(docker inspect -f '{{range .Mounts}}{{.Type}}|{{.Name}}|{{.Source}}{{"\n"}}{{end}}' "$container_name" 2>/dev/null)
@@ -868,12 +799,12 @@ function docker-migrate-volume {
 	fi
 
 	# Copy data
-	print_fn -ni "Copying '$src' ($src_type) → '$dst' ($dst_type)..."
+	local -r copying="Copying '$src' ($src_type) → '$dst' ($dst_type)"
 	if [[ "$src_type" == "bind" && "$dst_type" == "bind" ]]; then
-		$DRYRUN rsync -aH "${src}/" "${dst}/" || { print_fn -e "rsync failed"; return 1; }
+		spin "$copying" -- $DRYRUN rsync -aH "${src}/" "${dst}/" || { print_fn -e "rsync failed"; return 1; }
 	else
 		# docker run handles both named volumes and bind mounts uniformly via -v
-		$DRYRUN docker run --rm \
+		spin "$copying" -- $DRYRUN docker run --rm \
 			-v "${src}:/mnt/src:ro" \
 			-v "${dst}:/mnt/dst" \
 			busybox sh -c "cd /mnt/src && cp -a . /mnt/dst/" \
@@ -883,25 +814,12 @@ function docker-migrate-volume {
 	# Verify file layout (skipped in dry-run since nothing was actually copied)
 	if [[ -z "$DRYRUN" ]]; then
 		print_fn -ni "Verifying file layout..."
-		local src_root dst_root src_files dst_files
-		if [[ "$src_type" == "bind" ]]; then
-			src_root="$src"
-		else
-			src_root="$(docker volume inspect "$src" -f '{{.Mountpoint}}')" \
-				|| { print_fn -e "Cannot inspect volume '$src'"; return 1; }
-		fi
-		if [[ "$dst_type" == "bind" ]]; then
-			dst_root="$dst"
-		else
-			dst_root="$(docker volume inspect "$dst" -f '{{.Mountpoint}}')" \
-				|| { print_fn -e "Cannot inspect volume '$dst'"; return 1; }
-		fi
-
-		src_files="$(find "$src_root" -type f | sed "s|^${src_root}/||" | sort)"
-		dst_files="$(find "$dst_root" -type f | sed "s|^${dst_root}/||" | sort)"
+		local src_files dst_files
+		src_files="$(_docker_list_files "$src")" && dst_files="$(_docker_list_files "$dst")" \
+			|| { print_fn -e "Verification failed: couldn't list the files. Nothing was removed"; return 1; }
 
 		if [[ "$src_files" != "$dst_files" ]]; then
-			print_fn -e "Verification failed: file layout mismatch"
+			print_fn -e "Verification failed: files or their sizes differ. Nothing was removed"
 			return 1
 		fi
 		print_fn -s "Verification passed"
@@ -915,7 +833,9 @@ function docker-migrate-volume {
 		if [[ "$src_type" == "bind" ]]; then
 			$DRYRUN rm -rf "$src" || { print_fn -e "Failed to remove '$src'"; return 1; }
 		else
-			$DRYRUN docker volume rm "$src" || { print_fn -e "Failed to remove volume '$src'"; return 1; }
+			# Docker refuses while a container, even a stopped one, still refers to it
+			$DRYRUN docker volume rm "$src" \
+				|| print_fn -w "Volume '$src' kept. Recreate '$container_name' with '$dst', then: docker volume rm $src"
 		fi
 	fi
 
@@ -976,19 +896,6 @@ function _docker_lazy_setup {
 
 	# Reload extension based on container_name
 	(( 0 < ${#_available_extensions} )) && zsource -e ${_available_extensions:t}
-
-	### Portainer helpers
-	if (( ${CURRENT_CONTAINERS[(Ie)portainer]} )); then
-		# Launch Portainer while restricting its open port
-		function portainer-up {
-			if (( ! ${+commands[portainer-restrict.sh]} )); then
-				print_fn -e "portainer-restrict.sh: executable required but not found"
-				return 1
-			fi
-			docker compose -f $(docker-get-compose portainer) up -d "$@" &&\
-				sudo portainer-restrict.sh
-		}
-	fi
 }
 
 add-zsh-hook precmd _docker_lazy_setup

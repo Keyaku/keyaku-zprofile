@@ -1,7 +1,9 @@
-(( ${+commands[caddy]} || ${+aliases[caddy]} )) || return
+# `caddy` may be a wrapper for a container, made by extensions/docker, which then
+# sources this file again
+(( ${+commands[caddy]} || ${+functions[caddy]} )) || return
 
 local _caddyfile
-if [[ "${aliases[caddy]}" == *docker* || "${aliases[caddy]}" == *podman* ]]; then
+if [[ "${functions[caddy]}" == *(docker|podman)* ]]; then
 	_caddyfile="/etc/caddy/Caddyfile"
 else
 	_caddyfile="${CADDYFILE:-/etc/caddy/Caddyfile}"

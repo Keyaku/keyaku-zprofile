@@ -1,0 +1,6 @@
+# Back-compat: output now interleaves transparently, so a plain `print` works
+# inside a spinner. This remains for existing callers.
+#   spinner_print [print-args...]
+function spinner_print {
+	print -r -- "$@"
+}

@@ -26,9 +26,8 @@
 # steam-mesa-dotdir-culprits / home-dotfile-cleanup project notes.
 #
 # Invoked by the user-level steam.desktop override (and as the steam:// handler),
-# so it must work without a zsh login env: it self-locates $ZDOTDIR from its own
-# symlink target. Falls back to launching Steam unwrapped if bwrap / unprivileged
-# user namespaces are unavailable, so Steam never breaks.
+# so it must work without a zsh login env. Falls back to launching Steam unwrapped
+# if bwrap / unprivileged user namespaces are unavailable, so Steam never breaks.
 
 emulate -L zsh
 setopt pipefail
@@ -39,12 +38,6 @@ setopt pipefail
 0="${${(M)0:#/*}:-$PWD/$0}"
 
 readonly THIS=${0:t}
-readonly THIS_NAME=${THIS:r}
-
-# Self-locate the repo from the resolved (symlink-followed) script path:
-# $ZDOTDIR/conf/home/bin/<this> -> up four components is $ZDOTDIR. Desktop-file
-# launches do not inherit the zsh env, so do not trust an inherited $ZDOTDIR.
-: ${ZDOTDIR:=${0:A:h:h:h:h}}
 
 # The real Steam launcher (Arch: /usr/bin/steam -> /usr/lib/steam/steam).
 readonly STEAM_REAL=/usr/bin/steam
@@ -64,14 +57,8 @@ readonly XDG_CACHE="${XDG_CACHE_HOME:-$HOME/.local/cache}"
 #                           (ignored by older Proton and on X11 sessions).
 export PROTON_ENABLE_WAYLAND="${PROTON_ENABLE_WAYLAND:-1}"
 
-# Shared script libs (bootstrap pulls in lib/core + lib/interactive: print_fn …).
-# Tolerate a missing repo (sparse root ZDOTDIR, broken symlink) by degrading to
-# plain stderr — a launcher must never abort just because messaging is absent.
-if [[ -r "${ZDOTDIR}/lib/script/bootstrap.zsh" ]]; then
-	source "${ZDOTDIR}/lib/script/bootstrap.zsh"
-else
-	function print_fn { shift 2>/dev/null; print -r -- "${THIS}: $*" >&2 }
-fi
+# No repo libs here: a launcher must work even when the repo is out of reach.
+function warn { print -r -u2 -- "${THIS}: $*" }
 
 # Hand off to the unwrapped launcher, replacing this process.
 function exec_unwrapped { exec "$STEAM_REAL" "$@" }
@@ -79,12 +66,12 @@ function exec_unwrapped { exec "$STEAM_REAL" "$@" }
 # bwrap + unprivileged user namespaces are required. If either is missing, run
 # Steam directly so the user is never locked out of their games.
 if ! (( ${+commands[bwrap]} )); then
-	print_fn -w "bwrap not found — launching Steam without the XDG namespace."
+	warn "bwrap not found — launching Steam without the XDG namespace."
 	exec_unwrapped "$@"
 fi
-if [[ -r /proc/sys/user/max_user_namespaces ]] && \
-   (( $(< /proc/sys/user/max_user_namespaces) == 0 )); then
-	print_fn -w "Unprivileged user namespaces are disabled — launching Steam without the XDG namespace."
+# Try it out: sysctls, AppArmor and distro patches can all forbid the namespaces.
+if ! bwrap --dev-bind / / true 2>/dev/null; then
+	warn "bwrap can't create a namespace here — launching Steam without the XDG namespace."
 	exec_unwrapped "$@"
 fi
 
@@ -137,19 +124,31 @@ case "$MODE" in
 
 	bind|*)
 		[[ "$MODE" == bind ]] || \
-			print_fn -w "Unknown STEAM_XDG_MODE='$MODE' — falling back to 'bind'."
+			warn "Unknown STEAM_XDG_MODE='$MODE' — falling back to 'bind'."
 		# Bind the XDG pki store over ~/.pki; bwrap creates the (empty) mountpoint
 		# on the real fs, we remove it afterwards.
 		local pki_src="$XDG_DATA/pki"
 		mkdir -p "$pki_src/nssdb"
+
+		# Every instance holds a shared lock while it runs (steam:// links start
+		# short-lived second ones), so the last one out can tell.
+		local lock="${XDG_RUNTIME_DIR:-$XDG_STATE}/steam-xdg-wrap.lock"
+		local -i lock_fd=-1
+		if zmodload zsh/system 2>/dev/null && zsystem supports flock; then
+			: >> "$lock" && zsystem flock -r -f lock_fd "$lock"
+		fi
 		args+=(--bind "$pki_src" "$HOME/.pki")
 
 		bwrap $args -- "$STEAM_REAL" "$@"
 		rc=$?
 
-		# Drop the transient mountpoint so ~/.pki does not linger between sessions.
-		# Harmless if non-empty (another instance still bound) or already gone.
-		rmdir "$HOME/.pki" 2>/dev/null
+		# Drop the transient mountpoint so ~/.pki does not linger between sessions, but
+		# only from the last instance: rmdir works even while another namespace has it
+		# mounted, and takes that mount away from the running Steam.
+		(( lock_fd < 0 )) || zsystem flock -u $lock_fd
+		if (( lock_fd < 0 )) || zsystem flock -t 0 "$lock" 2>/dev/null; then
+			rmdir "$HOME/.pki" 2>/dev/null
+		fi
 		;;
 esac
 

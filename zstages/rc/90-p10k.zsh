@@ -12,7 +12,6 @@ elif [[ "$ZSH_THEME" == "powerlevel10k" && -z "$ZSH" ]]; then
 	_zsh_source_file "$ZSH_CUSTOM/themes/powerlevel10k.zsh-theme"
 fi
 if [[ "$ZSH_THEME" == "powerlevel10k" || -n "$ZPROFILE_P10K_THEME" ]] && [[ -f "$ZDOTDIR"/.p10k.zsh ]]; then
-	[[ ! -f "$ZDOTDIR"/.p10k.zsh.zwc || "$ZDOTDIR"/.p10k.zsh -nt "$ZDOTDIR"/.p10k.zsh.zwc ]] \
-		&& zcompile "$ZDOTDIR"/.p10k.zsh
+	_zcompile_file "$ZDOTDIR"/.p10k.zsh
 	_zsh_source_file "$ZDOTDIR"/.p10k.zsh
 fi

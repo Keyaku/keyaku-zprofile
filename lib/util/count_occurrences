@@ -1,0 +1,19 @@
+# Count number of occurrences of any substring in string $1
+function count_occurrences {
+	check_argc $# 2 || return 1
+
+	# $1  - Haystack
+	# $2+ - Needle(s)
+	local haystack="$1"
+	shift
+
+	local arg
+	for arg; do
+		if [[ -z "$arg" ]]; then
+			print 0
+		else
+			local stripped="${haystack//$arg/}"
+			print $(( (${#haystack} - ${#stripped}) / ${#arg} ))
+		fi
+	done
+}

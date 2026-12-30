@@ -1,0 +1,14 @@
+# Checks if all given environment variables are set or not empty
+function check_envvars {
+	# $@: variable names
+	local -a missing_vars
+	local arg
+	for arg; do
+		[[ -v "$arg" && -n "${(P)arg}" ]] || missing_vars+=("$arg")
+	done
+
+	if (( ${#missing_vars} )); then
+		print_fn -ne "Environment variable(s) not set: %s" "${(j:, :)missing_vars}"
+		return 1
+	fi
+}

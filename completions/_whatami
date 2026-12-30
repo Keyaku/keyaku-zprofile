@@ -14,5 +14,5 @@ _whatami_tags() {
 
 _arguments -s -S \
 	'(-h --help)'{-h,--help}'[show help]' \
-	'(-f --force)'{-f,--force}'[invalidate cache and re-detect]' \
+	'(-f --force)'{-f,--force}'[detect again]' \
 	'*:distro tag:_whatami_tags'

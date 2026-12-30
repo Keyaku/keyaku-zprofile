@@ -1,0 +1,20 @@
+# Check if argument is a valid date: YYYY, YYYY-MM or YYYY-MM-DD, or what `date -d`
+# understands. FORMAT is how to read it on macOS only.
+#   is_valid_date DATE [FORMAT]
+function is_valid_date {
+	local argdate="$1"
+	local fmt="${2:-%Y-%m-%d}"
+
+	# Pad date and format based on missing components
+	local -i dashes=$(( ${#argdate} - ${#${argdate//-/}} ))
+	case $dashes in
+	1 ) argdate+="-01" ;;
+	0 ) argdate+="-01-01" ;;
+	esac
+
+	if [[ "$OSTYPE" == darwin* ]]; then
+		date -j -f "$fmt" "$argdate" &>/dev/null
+	else
+		date -d "$argdate" +"$fmt" &>/dev/null
+	fi
+}

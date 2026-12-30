@@ -29,6 +29,7 @@ function ask {
 		{p,-prompt}:=f_prompt \
 		{o,-opts}+:=f_options \
 		{d,-default}:=f_default
+	zopt_values f_prompt f_options f_default
 
 	## Help/usage message
 	if (( ${#f_help} )); then
@@ -57,7 +58,9 @@ function ask {
 			print_fn -e "'-k' and '-d' are mutually exclusive"
 			return 1
 		fi
-		v_default="${f_default[-1]:l}"
+		v_default="${f_default[-1]}"
+		# Options match in any case, but a free-form default is kept as it is
+		(( ${#f_yesno} )) || array_has v_options "${v_default:l}" && v_default="${v_default:l}"
 		# If going for yes/no, make sure the default is valid
 		if (( ${#f_yesno} )) && ! array_has valid_yn "$v_default"; then
 			print_fn -e "Invalid default value: '$v_default'"
@@ -65,11 +68,13 @@ function ask {
 		fi
 
 		## Uppercase default option
-		if array_has printed_opts "${v_default:l}"; then
-			local idx=${printed_opts[(i)${v_default:l}]}
+		if array_has printed_opts "$v_default"; then
+			local idx=${printed_opts[(ie)$v_default]}
 			printed_opts[$idx]=("${v_default:u}")
-		else
+		elif (( ${#printed_opts} )); then
 			printed_opts=("${v_default:u}" ${printed_opts})
+		else
+			printed_opts=("$v_default")
 		fi
 	}
 
@@ -113,7 +118,7 @@ function ask {
 			elif [[ "${v_default}" ]]; then
 				v_answer="${v_default}"
 			fi
-		elif (( 0 < ${#v_options} )) && ! array_has v_options "${REPLY:l}"; then
+		elif (( 0 < ${#v_options} )) && ! array_has v_options "${REPLY:l}" && ! array_has v_options "$REPLY"; then
 			printf "Invalid answer: '%s'\n" "${REPLY}"
 		else
 			v_answer="$REPLY"
@@ -151,7 +156,7 @@ function get-prompt {
 }
 
 function prompt-user {
-	check_argc $# 1 1
+	check_argc $# 1 1 || return 1
 	local message="$1"
 
 	case $(get-prompt) in
@@ -164,32 +169,35 @@ function prompt-user {
 	esac
 }
 
+# Prints the number (from 1) of the option picked
 function prompt-radio {
-	check_argc $# 1
+	check_argc $# 2 || return 1
 	local title="$1"
 	shift
-	local arglist_off=() arglist=()
+	local -a rows=() zenity_rows=()
 
-	local idx=1 opt
-	for opt in $@; do
-		arglist+=($idx "$opt")
+	local -i idx=1
+	local opt
+	for opt in "$@"; do
+		rows+=($idx "$opt" off)
+		zenity_rows+=(FALSE $idx "$opt")
 		((idx++))
 	done
 
 	case $(get-prompt) in
-	kdialog ) kdialog --radiolist "$title" $(printf '%d %s off ' ${arglist[@]})
+	kdialog ) kdialog --radiolist "$title" "${(@)rows}"
 	;;
-	dialog ) dialog --radiolist "$title" 0 0 0 $(printf '%d %s off ' ${arglist[@]})
+	dialog ) dialog --stdout --radiolist "$title" 0 0 0 "${(@)rows}"
 	;;
 	zenity )
-		zenity --title="title" --list --radiolist --column="" --column="Option" \
-			${arglist[@]}
+		zenity --title="$title" --list --radiolist --column="" --column="#" --column="Option" \
+			--print-column=2 "${(@)zenity_rows}"
 	;;
 	esac
 }
 
 function prompt-yesno {
-	check_argc $# 1 1
+	check_argc $# 1 1 || return 1
 	local message="$1"
 
 	case $(get-prompt) in
@@ -203,18 +211,16 @@ function prompt-yesno {
 }
 
 function prompt-dir {
-	check_argc $# 1 2
+	check_argc $# 1 2 || return 1
 	local title="$1"
 	local startdir="${2:-$HOME}"
 
 	case $(get-prompt) in
-	kdialog ) (cd "${startdir}"
-			kdialog --getexistingdirectory
-		)
+	kdialog ) kdialog --title "$title" --getexistingdirectory "$startdir"
 	;;
-	dialog ) echo $(dialog --dselect "${startdir}" 10 60 --stdout)
+	dialog ) dialog --stdout --title "$title" --dselect "${startdir%/}/" 10 60
 	;;
-	zenity ) echo $(zenity --file-selection --directory)
+	zenity ) zenity --title="$title" --file-selection --directory --filename="${startdir%/}/"
 	;;
 	esac
 }

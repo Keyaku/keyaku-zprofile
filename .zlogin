@@ -40,4 +40,4 @@ if (( ${ZSH_PROFILE_BENCHMARK} )); then
 	unset t_start t_end t_total
 fi
 
-# vim: ft=zsh ts=4 sw=4 et
+# vim: ft=zsh ts=4 sw=4 noet

@@ -1,19 +1,17 @@
-# Set machine identifiers (Linux, WSL, etc.)
-typeset -agxU WHATAMI_LIST=()
-
-# Cache file location. Remove this file
-# _v2: also lists ID_LIKE entries; the new name makes older caches regenerate
-WHATAMI_CACHE_FILE="${ZSH_CACHE_HOME:-${XDG_CACHE_HOME:-$HOME/.local/cache}/zsh}/whatami_cache_v2"
+# Machine identifiers (Linux, WSL, distro...), filled on whatami's first call in
+# each shell. Not kept on disk: detecting takes no process, and a file under $HOME
+# would be wrong in containers that share it (distrobox, toolbox).
+typeset -agU WHATAMI_LIST=()
 
 function whatami {
 	if (( ${@[(I)-*]} )); then
-		local -ra usage=("Usage: ${funcstack[1]} [DISTRO...]")
+		local -ra usage=("Usage: ${funcstack[1]} [-f|--force] [DISTRO...]")
 		if (( ${@[(I)-h|--help]} )); then
 			>&2 print -l $usage
 			return 0
 		elif (( ${@[(I)-f|--force]} )); then
-			rm "$WHATAMI_CACHE_FILE"
 			WHATAMI_LIST=()
+			set -- "${@:#(-f|--force)}"
 		else
 			print -u2 "Error: Unknown option: ${@[(r)-*|--*]}"
 			return 1
@@ -22,57 +20,42 @@ function whatami {
 
 	# Compile list of possible identifiers for this machine
 	if (( ! ${#WHATAMI_LIST} )); then
-		# Checking by OSTYPE - fast check first
-		if [[ "${OSTYPE}" ]]; then
-			case "${OSTYPE}" in
-			solaris*)        WHATAMI_LIST+=("Solaris") ;;
-			darwin*)         WHATAMI_LIST+=("macOS") ;;
-			*android)        WHATAMI_LIST+=("Android") ;;
-			linux*)
-				WHATAMI_LIST+=("Linux")
-				[[ -f /proc/version ]] && grep -qi "microsoft" /proc/version && WHATAMI_LIST+=("WSL")
-			;;
-			bsd*)            WHATAMI_LIST+=("BSD") ;;
-			msys* | cygwin*) WHATAMI_LIST+=("Windows") ;;
-			*)               WHATAMI_LIST+=("${OSTYPE}") ;;
-			esac
-		fi
-
-		# Only run uname if needed
-		if (( ! ${#WHATAMI_LIST} )); then
-			WHATAMI_LIST+=("$(uname -s)")
-		fi
+		case "${OSTYPE}" in
+		solaris*)        WHATAMI_LIST+=("Solaris") ;;
+		darwin*)         WHATAMI_LIST+=("macOS") ;;
+		*android)        WHATAMI_LIST+=("Android") ;;
+		linux*)
+			WHATAMI_LIST+=("Linux")
+			[[ -r /proc/version && "${(L)$(</proc/version)}" == *microsoft* ]] && WHATAMI_LIST+=("WSL")
+		;;
+		*bsd*)           WHATAMI_LIST+=("BSD") ;;
+		msys* | cygwin*) WHATAMI_LIST+=("Windows") ;;
+		*)               WHATAMI_LIST+=("${OSTYPE}") ;;
+		esac
 
 		# Distribution detection - only if Linux
 		if (( ${WHATAMI_LIST[(I)Linux]} )); then
-			if [[ -f /etc/os-release ]]; then
-				# Faster than lsb_release. ID plus every ID_LIKE entry, so a
-				# derivative (e.g. EndeavourOS, ID_LIKE=arch) also answers to its base.
-				local key val distro
-				local -a distro_like
-				while IFS='=' read -r key val; do
-					case $key in
-					ID ) distro="${(C)val//\"/}" ;;
-					ID_LIKE ) distro_like=(${(C)${=val//\"/}}) ;;
+			# ID plus every ID_LIKE entry, so a derivative (e.g. EndeavourOS,
+			# ID_LIKE=arch) also answers to its base.
+			local line val distro
+			local -a distro_like
+			local -a os_release=(/etc/os-release(N) /usr/lib/os-release(N))
+			if (( ${#os_release} )); then
+				for line in "${(@f)$(<${os_release[1]})}"; do
+					val="${${line#*=}//[\"\']/}"
+					case $line in
+					ID=* ) distro="${(C)val}" ;;
+					ID_LIKE=* ) distro_like=(${(C)${=val}}) ;;
 					esac
-				done < /etc/os-release
+				done
 				[[ "$distro" ]] && WHATAMI_LIST+=(${distro})
 				WHATAMI_LIST+=(${distro_like:#$distro})
-			elif (( ${+commands[lsb_release]} )); then
-				# Fallback to lsb_release
-				WHATAMI_LIST+=("$(lsb_release -si)")
 			fi
 
-			# Raspberry Pi check - use simple grep with limited pattern
-			if [[ -f /proc/cpuinfo ]] && grep -q "BCM2" /proc/cpuinfo; then
-				WHATAMI_LIST+=("pi")
-			fi
-		fi
-
-		# Save to cache file
-		if (( ${#WHATAMI_LIST} )); then
-			[[ -d "${WHATAMI_CACHE_FILE:h}" ]] || mkdir -p "${WHATAMI_CACHE_FILE:h}"
-			print "${WHATAMI_LIST}" > "$WHATAMI_CACHE_FILE"
+			# Raspberry Pi. Not from /proc/cpuinfo, which no longer names the chip
+			# on 64-bit kernels
+			[[ -r /proc/device-tree/model && "$(</proc/device-tree/model)" == *"Raspberry Pi"* ]] \
+				&& WHATAMI_LIST+=("pi")
 		fi
 	fi
 
@@ -83,8 +66,3 @@ function whatami {
 
 	echo ${WHATAMI_LIST}
 }
-
-# Load if cache file exists
-if [[ -f "$WHATAMI_CACHE_FILE" ]]; then
-	WHATAMI_LIST=(${(w)$(<$WHATAMI_CACHE_FILE)})
-fi

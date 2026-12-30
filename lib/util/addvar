@@ -1,0 +1,31 @@
+# Adds value(s) in defined variable $1 if not in there. If no adding took place, return false
+function addvar {
+	# $1 : name of variable OR prepend value
+	# $2 : (if prepend value set) name of variable
+	# $2+: vars to add
+
+	local -i prepend=0
+	[[ "$1" == (0|1) ]] && { prepend=$1; shift; }
+
+	local -i retval=1
+	local varname="$1"
+	shift
+
+	local arg old
+	for arg; do
+		## If given var exists & it's not set in variable
+		if ! hasvar $varname "$arg"; then
+			# No stray colon when it's empty: in PATH-like variables an empty
+			# element means the current directory
+			old="${(P)varname}"
+			if (( $prepend )); then
+				assign ${varname} "$arg${old:+:$old}" || return 1
+			else
+				assign ${varname} "${old:+$old:}$arg" || return 1
+			fi
+			retval=0
+		fi
+	done
+
+	return $retval
+}

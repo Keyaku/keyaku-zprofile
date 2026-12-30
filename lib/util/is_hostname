@@ -1,0 +1,9 @@
+# Check if argument is an IP address or a hostname stored in /etc/hosts
+function is_hostname {
+	local ip="${1}"
+
+	is_ip_address -- "$ip" && return 0
+
+	awk '{sub(/#.*/, ""); for(i=2;i<=NF;i++) if($i==ip){found=1; exit}} END{exit !found}' \
+		ip="$ip" /etc/hosts || return 1
+}

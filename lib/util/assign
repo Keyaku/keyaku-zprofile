@@ -1,0 +1,14 @@
+# Assign a value to a named variable
+function assign {
+	(( 2 == $# )) || return 1
+	if [[ ! -v "$1" ]]; then
+		print_fn -e "Argument is not a variable: '$1'"
+		return 1
+	elif is_array "$1"; then
+		print_fn -e "This function does not work with arrays!"
+		return 1
+	fi
+
+	# Magic zsh expansion
+	: ${(P)1::=${2}}
+}

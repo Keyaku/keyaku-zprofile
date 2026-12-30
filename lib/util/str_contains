@@ -1,0 +1,10 @@
+# Check if string $1 contains all substrings from arguments (case-sensitive)
+function str_contains {
+	local haystack="$1"
+	shift
+
+	local arg
+	for arg; do
+		[[ "$haystack" == *"$arg"* ]] || return 1
+	done
+}

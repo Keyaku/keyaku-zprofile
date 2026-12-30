@@ -1,0 +1,8 @@
+# Check if arguments are names of associative arrays
+function is_associative_array {
+	(( $# )) || return 1
+	while (( $# )); do
+		[[ -v "$1" && ${(Pt)1} == *association* ]] || return 1
+		shift
+	done
+}

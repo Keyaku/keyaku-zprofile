@@ -1,0 +1,11 @@
+# Checks if a defined variable $1 with colon-delimited values contains a given value $2
+function hasvar {
+	(( 2 == $# )) || return 1
+
+	# $1: name of the variable to check
+	# $2: value to check
+	local varvalue="${(P)1}"
+	local val="$2"
+
+	[[ ":${varvalue}:" == *":${val}:"* ]]
+}

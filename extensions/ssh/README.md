@@ -1,15 +1,9 @@
-# ssh plugin (custom)
+# ssh extension
 
-A rewrite of Oh My Zsh's ssh plugin, adapted to use a different location for `.ssh`
-
-To use it, add `ssh` to the plugins array in your zshrc file:
-
-```zsh
-plugins=(... ssh)
-```
+A rewrite of Oh My Zsh's ssh plugin, adapted to keep `.ssh` in `$SSH_HOME` (`$XDG_CONFIG_HOME/ssh`). It also offers the hosts in `config` and `config.d/*.conf` as completions.
 
 ## Functions
 
-- `ssh_rmhkey`: remove host key from known hosts based on a host section name from `.ssh/config`.
-- `ssh_load_key`: load SSH key into agent.
-- `ssh_unload_key`: remove SSH key from agent.
+- `ssh_rmhkey HOST`: remove the known host key(s) of a host, named as for `ssh`.
+- `ssh_load_key KEY`: load an SSH key into the agent; `KEY` is a path under `$SSH_HOME`.
+- `ssh_unload_key KEY`: remove an SSH key from the agent.

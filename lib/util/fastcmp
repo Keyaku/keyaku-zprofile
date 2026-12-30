@@ -1,0 +1,20 @@
+# For truly minimal overhead: compares two files with the builtin
+# `sysread`, without starting a process. Returns 2 if one can't be read
+function fastcmp {
+	[[ -f "$1" && -r "$1" && -f "$2" && -r "$2" ]] || return 2
+	zmodload zsh/system || return 2
+
+	local chunk1 chunk2
+	local -i fd1 fd2 rc1 rc2
+	exec {fd1}< "$1" {fd2}< "$2"
+	while true; do
+		chunk1= chunk2=
+		sysread -i $fd1 -s 65536 chunk1; rc1=$?
+		sysread -i $fd2 -s 65536 chunk2; rc2=$?
+		# Both reach the end (status 5) together only when all chunks matched
+		(( rc1 == rc2 )) && [[ "$chunk1" == "$chunk2" ]] || { rc1=1; break }
+		(( rc1 == 0 )) || { rc1=$(( rc1 == 5 ? 0 : 2 )); break }
+	done
+	exec {fd1}<&- {fd2}<&-
+	return rc1
+}

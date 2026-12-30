@@ -1,0 +1,49 @@
+# Stop the spinner, restore the shell's fds, and print a final status line.
+# Idempotent: safe to call twice (e.g. from TRAPINT then explicitly).
+#   spinner_stop [EXIT_CODE] [FINAL_MESSAGE]
+# EXIT_CODE 0 -> green check, non-zero -> red cross. An empty FINAL_MESSAGE
+# (explicit '') stops silently with no result line.
+function spinner_stop {
+	local -i code=${1:-0}
+	local final=${2-__SPINNER_KEEP__}
+
+	# Inert (non-tty start) or already stopped: nothing to tear down.
+	if [[ "${_SPINNER_TTY-}" != 1 ]]; then
+		_SPINNER_TTY= _SPINNER_PID=
+		return $code
+	fi
+
+	# Restore fds *first* so the renderer's FIFO sees EOF, then let it finish.
+	exec 1>&$_SPINNER_O1 2>&$_SPINNER_O2
+	exec {_SPINNER_O1}>&- {_SPINNER_O2}>&-
+	exec {_SPINNER_FD}>&-
+	# It's disowned, so `wait` can't: poll, or its last wipe would hit whatever is
+	# printed next. At most 1s, since a job left running can hold the FIFO open.
+	if [[ -n "$_SPINNER_PID" ]]; then
+		local -i tries=100
+		while (( tries-- )) && kill -0 $_SPINNER_PID 2>/dev/null; do sleep 0.01; done
+	fi
+
+	# Restore any pre-existing INT trap.
+	if (( _SPINNER_HAD_TRAPINT )); then
+		functions[TRAPINT]=$_SPINNER_OLD_TRAPINT
+	else
+		unfunction TRAPINT 2>/dev/null
+	fi
+	_SPINNER_OLD_TRAPINT= _SPINNER_HAD_TRAPINT=0
+
+	_SPINNER_TTY= _SPINNER_PID=
+
+	# Renderer already wiped its row and restored the cursor; the cursor sits at
+	# column 0 of that cleared line, so the final status prints right there.
+	if [[ "$final" != __SPINNER_KEEP__ && -n "$final" ]]; then
+		local mark color
+		if (( code == 0 )); then
+			mark='✔'; color=${fg[green]:-}
+		else
+			mark='✖'; color=${fg[red]:-}
+		fi
+		printf '%s%s%s %s\n' "$color" "$mark" "${reset_color:-}" "$final" >&2
+	fi
+	return $code
+}

@@ -57,15 +57,22 @@ function gh-login-gpg {
 		umask 077
 		local tmp
 		tmp=$(mktemp -d "${TMPDIR:-/tmp}/gh-login.XXXXXX") || exit 1
-		trap 'find "$tmp" -type f -exec shred -u {} + 2>/dev/null; rm -rf "$tmp"' EXIT INT TERM
+		trap 'find "$tmp" -type f -exec shred -u {} + 2>/dev/null; rm -rf "$tmp"' EXIT
+		# Leave through the EXIT trap instead of carrying on without the directory
+		trap 'exit 130' INT
+		trap 'exit 143' TERM
 
 		GH_TOKEN= GITHUB_TOKEN= GH_CONFIG_DIR=$tmp command gh auth login \
 			--hostname github.com --insecure-storage --skip-ssh-key "$@" || exit 1
 
 		mkdir -p "${ZSH_GH_TOKEN_FILE:h}"
-		GH_TOKEN= GITHUB_TOKEN= GH_CONFIG_DIR=$tmp command gh auth token --hostname github.com |
+		# Checked first: gpg would happily encrypt nothing over a good token
+		local token
+		token=$(GH_TOKEN= GITHUB_TOKEN= GH_CONFIG_DIR=$tmp command gh auth token --hostname github.com) \
+			&& [[ -n "$token" ]] || exit 1
+		print -r -- "$token" |
 			gpg --quiet --batch --yes --trust-model always --encrypt --recipient "$recipient" \
-				--output "$ZSH_GH_TOKEN_FILE.new" || exit 1
+				--output "$ZSH_GH_TOKEN_FILE.new" || { rm -f "$ZSH_GH_TOKEN_FILE.new"; exit 1 }
 		mv -f "$ZSH_GH_TOKEN_FILE.new" "$ZSH_GH_TOKEN_FILE"
 	) || { print_fn -e "gh login failed; nothing stored"; return 1 }
 

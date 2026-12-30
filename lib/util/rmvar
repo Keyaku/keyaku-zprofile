@@ -1,0 +1,22 @@
+# Removes value(s) from defined variable 1 if in there. If no removal took place, return false
+function rmvar {
+	# $1+: vars to remove
+	(( 0 < $# )) || return 1
+
+	local -i retval=1
+	local varname="$1"
+	shift
+
+	# Remove each item if existing in variable
+	local arg
+	for arg; do
+		if hasvar "$varname" "$arg"; then
+			local -a parts=("${(@s[:])${(P)varname}}")
+			parts=("${(@)parts:#$arg}")
+			assign ${varname} "${(j[:])parts}"
+			retval=0
+		fi
+	done
+
+	return $retval
+}

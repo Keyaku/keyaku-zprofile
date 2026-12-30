@@ -36,7 +36,7 @@ It's structured as follows:
 1. [zsh startup profiles](https://wiki.archlinux.org/title/Zsh#Startup/Shutdown_files) under `$ZDOTDIR/`, sorted in order which they are loaded:
 	1. `.zshenv` - Used for setting user's environment variables; it should not contain commands that produce output or assume the shell is attached to a TTY. When this file exists it will **_always_** be read.
 		1. Defines `_zsh_source_file()` and `_zsh_source_dir()` functions to easily source through files, with benchmarking measurements (only if `$ZSH_PROFILE_BENCHMARK` is set).
-		2. Loads every `.zsh` file in `lib/core/`.
+		2. Loads every `.zsh` file in `lib/core/`, which also makes the functions in `lib/util/` available (see [Helper functions](#helper-functions)).
 		3. Loads every `.zsh` file in `zstages/env/`; the filenames reflect the priority for each file.
 	2. `.zprofile` - Used for executing user's commands at start, will be read when starting as a **_login shell_**. Typically used to autostart graphical sessions and to set session-wide environment variables.
 		1. Loads every `.zsh` file in `lib/login/`.
@@ -56,7 +56,7 @@ It's structured as follows:
 3. zsh completions for `lib/` functions under `completions/`, and for the standalone scripts in `conf/` under `completions/scripts/`. One `_<funcname>` file per public function, prepended to `$fpath` before `compinit` runs. Drift between `lib/` and `completions/` is checked by `conf/check-completions.zsh` (invoked by `zupdate` and by the pre-commit hook at `conf/hooks/pre-commit`); `completions/.skip` lists intentionally uncompleted functions.
 4. Your own functions, plugins and themes under `custom/functions/`, `custom/plugins/` and `custom/themes/` (empty by default).
 5. Shared helpers for standalone scripts under `lib/script/`, sourced by the scripts themselves rather than at startup.
-6. Setup and support files under `conf/`: the setup scripts (`install.zsh`, `first_init.zsh`), standalone scripts (`home/bin/` for ones you put on `PATH`, `tools/` for one-shot provisioners), system and home config files (`etc/`, `home/`), Syncthing rules, git hooks and the `user/` template.
+6. Setup and support files under `conf/`: the setup scripts (`install.zsh`, and `first_init.zsh` with its steps in `setup/`), tests (`tests/`), standalone scripts (`home/bin/` for ones you put on `PATH`, `tools/` for one-shot provisioners), system and home config files (`etc/`, `home/`), Syncthing rules, git hooks and the `user/` template.
 7. Vendored repos under `vendor/`, listed in `conf/vendor.tsv` (see [Dependencies](#dependencies)).
 8. Your own settings and stage overrides under `user/` (gitignored; template in `conf/user.example/`).
 
@@ -110,7 +110,7 @@ zsh "$HOME/.local/config/zsh/conf/first_init.zsh"
 ```
 
 Then:
-1. Answer the script's prompts: before each step it lists exactly what that step would change, and it skips steps that are already set up or don't apply to your system (e.g. the desktop ones on a headless server). Pass `-y` to run every step whose default answer is yes without asking; the riskier ones, like sharing the environment with root or wrapping Steam on SteamOS, default to no and only run when you say so or name them. The first step installs the base packages with your system's package manager (pacman, apt, dnf, zypper, apk, xbps, Homebrew or Termux's pkg) through `pkg-install`. Make sure it sets up everything correctly. It'll keep track of every substep in the file `conf/.first_init`.
+1. Answer the script's prompts: before each step it lists exactly what that step would change, and it skips steps that are already set up or don't apply to your system (e.g. the desktop ones on a headless server). Pass `-y` to run every step whose default answer is yes without asking; the riskier ones, like copying the environment to root, setting up backups or wrapping Steam on SteamOS, default to no and only run when you say so or name them. The first step installs the base packages with your system's package manager (pacman, apt, dnf, zypper, apk, xbps, Homebrew or Termux's pkg) through `pkg-install`. Make sure it sets up everything correctly. It records how many steps completed in the file `conf/.first_init`.
 2. Log out and log back in.
 
 To run single steps later, name them: `zsh conf/first_init.zsh setup_root` runs only that step without asking first, and leaves `conf/.first_init` as it is. `--list` shows the steps for your system and what each one would still change.
@@ -169,13 +169,58 @@ steam-app data 482400           # one thing, for scripts: id, path, library, dat
 
 It looks through every library of every installation it finds: regular (also when launched through `steam-xdg-wrap.zsh`), Flatpak, Snap, and AppImages with a portable `.home` folder or an AM/AppMan sandbox (`$SANDBOXDIR`). `steam-app --help` shows which ones it found. For a Steam kept anywhere else, or to use a single installation, set `STEAM_LIBRARY` to its folder (the one containing `steamapps`).
 
+### Helper functions
+
+`lib/util/` is a small library of general functions, one per file, loaded the first time you call them. They work at the prompt, in your `user/` files and in scripts. Most explain themselves with `--help`; for the rest, see the comment at the top of the file.
+
+- Checks: `is_num`, `is_ip_address`, `is_hostname`, `is_valid_date`, `check_envvars`, `vercmp`.
+- Strings and lists: `str_contains`, `str_starts_with`, `str_join`, `count_occurrences`, `array_keys_has`.
+- Variables like `$PATH`: `addvar`, `rmvar`, `hasvar`.
+- Waiting: `spin`, `sleep_for`, and `spinner_start` / `spinner_stop` for longer stretches of a script.
+- Others: `fastcmp`, `file_contents_in`, `xdg-home-check`, `kill_zombies`.
+
+```zsh
+spin "Copying photos" -- rsync -a photos/ /mnt/backup/
+```
+
+A script of your own gets them, along with `print_fn`, `ask` and `command-has`, by loading the script helpers first (`print_fn` only works inside a function):
+
+```zsh
+#!/usr/bin/env zsh
+source "$ZDOTDIR/lib/script/bootstrap.zsh"
+
+function main {
+	is_ip_address "$1" || { print_fn -e "Not an IP address: '$1'"; return 1 }
+	spin "Waiting for $1" -- ping -c 3 "$1"
+}
+main "$@"
+```
+
+### Root
+
+`zsh conf/first_init.zsh setup_root` gives root a copy of this environment, owned by root. Nothing you or an update change here reaches root until you run the step again: it shows the differences and asks before copying. Root's shell tells you when its copy is outdated. Root's `custom/`, `user/` and `.p10k.zsh` are its own and stay as they are.
+
+### Backups
+
+The optional `setup_borg` step installs a nightly [Borg](https://www.borgbackup.org) backup (`borg-backup.zsh`). Enable `borg-backup.timer` once the target exists (`conf/tools/borg-target.zsh` prepares one).
+
+To get an [ntfy](https://ntfy.sh) message when a backup fails, create `/etc/borg/ntfy.env`, readable by root only (mode `600`):
+
+```
+NTFY_URL=https://ntfy.example.com
+NTFY_TOPIC=backups
+NTFY_TOKEN=tk_…
+```
+
+Try it with `sudo systemctl start borg-backup-alert.service`.
+
 ### SSH
 
 SSH is set up to follow the XDG Base Directory Specification, and its agent runs as a systemd user service.
 
 #### Configuration layout
 
-- `setup_ssh` (in `conf/first_init.zsh`) syncs `conf/etc/ssh/` into `/etc/ssh/`. The client drop-in `ssh_config.d/99-user.conf` points `IdentityFile` and `UserKnownHostsFile` at `${XDG_CONFIG_HOME}/ssh/` and includes `${XDG_CONFIG_HOME}/ssh/config.d/*`. The server drop-in `sshd_config.d/99-user.conf` disables password and root logins and reads keys from `.local/config/ssh/authorized_keys`, then `.ssh/authorized_keys`. The step also removes group/other write access from the folders leading to those files, since sshd ignores the keys otherwise.
+- The `setup_ssh` step (in `conf/setup/ssh.zsh`) syncs `conf/etc/ssh/` into `/etc/ssh/`. The client drop-in `ssh_config.d/99-user.conf` points `IdentityFile` and `UserKnownHostsFile` at `${XDG_CONFIG_HOME}/ssh/` and includes `${XDG_CONFIG_HOME}/ssh/config.d/*.conf`. The server drop-in `sshd_config.d/99-user.conf` disables password (also through PAM's keyboard-interactive prompt) and root logins and reads keys from `.local/config/ssh/authorized_keys`, then `.ssh/authorized_keys`. The step also removes group/other write access from the folders leading to those files, since sshd ignores the keys otherwise.
 - The `ssh` extension exports `SSH_HOME=${XDG_CONFIG_HOME}/ssh`, migrates a leftover `~/.ssh` into it, and creates the `agent`, `config.d`, `control_paths`, `keys` and `known_hosts.d` subdirectories (mode `700`). `control_paths` must exist for `ControlMaster` sockets, since ssh won't create it and silently falls back to a full handshake.
 - Hosts declared in `${SSH_HOME}/config` and `config.d/*.conf` are offered as completions for `ssh`, `scp`, `rsync` and the like (wildcard patterns are skipped).
 

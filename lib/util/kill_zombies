@@ -1,0 +1,4 @@
+# Kills/clears zombie processes
+function kill_zombies {
+	ps -A -ostat,ppid | awk '/[zZ]/{ print $2 }' | xargs -r kill -HUP
+}

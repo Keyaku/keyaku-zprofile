@@ -1,0 +1,17 @@
+# Drops the "=" that zparseopts leaves on the value of --option=VALUE, in each array
+# NAMEd. Call it right after zparseopts; "-o =x" and other short forms keep theirs.
+#   zopt_values NAME...
+function zopt_values {
+	local _zov_name
+	local -a _zov_items
+	local -i _zov_i
+	for _zov_name; do
+		_zov_items=("${(@P)_zov_name}")
+		# Options and values alternate, also for repeatable ones
+		for (( _zov_i = 1; _zov_i < ${#_zov_items}; _zov_i += 2 )); do
+			[[ "${_zov_items[_zov_i]}" == --* ]] || continue
+			_zov_items[_zov_i+1]="${_zov_items[_zov_i+1]#=}"
+		done
+		(( ${#_zov_items} < 2 )) || set -A "$_zov_name" "${_zov_items[@]}"
+	done
+}

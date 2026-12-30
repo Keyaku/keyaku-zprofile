@@ -1,4 +1,4 @@
-#!/usr/bin/env zsh
+#!/usr/bin/zsh -f
 
 # Borg backup *target* provisioner — the per-host companion to borg-backup.zsh.
 #
@@ -39,26 +39,13 @@ ZDOTDIR=$(
 	while [[ $d != / && ! -e $d/.zshenv ]]; do d=${d:h}; done
 	print -r -- $d
 )
-if ! typeset -f _zsh_source_dir >/dev/null; then
-	# Outside an interactive/login shell the env framework was never loaded.
-	# Pull it in via .zshenv — but zstages/env re-derives ZDOTDIR from root's
-	# $XDG_CONFIG_HOME as a side effect, so stash and restore our value.
-	typeset _zdotdir=$ZDOTDIR
-	source "${ZDOTDIR}/.zshenv"
-	ZDOTDIR=$_zdotdir
-	unset _zdotdir
-fi
+# -f in the shebang, and no .zshenv here: as root this needs the functions in lib/, not
+# root's startup files, the user's settings or every extension's environment.
 source "${ZDOTDIR}/lib/script/bootstrap.zsh"
 
 command-has -v borg || exit 1
-if command-has jaq; then
-	readonly JQ=jaq
-elif command-has jq; then
-	readonly JQ=jq
-else
-	print_fn -e "Neither jaq nor jq is installed."
-	exit 1
-fi
+# bootstrap.zsh makes `jaq` fall back to jq.
+command-has jaq || { print -u2 -- "$THIS: neither jaq nor jq is installed."; exit 1 }
 
 # Default btrfs mount options. Deliberately generic: btrfs autodetects SSD and
 # trim, so we don't hardcode ssd/discard (wrong for a spinning external drive).
@@ -100,6 +87,7 @@ function main {
 		-no-init=f_noinit             \
 		-no-credential=f_nocred       \
 		|| exit 1
+	zopt_values f_label f_mount f_device f_enc f_mopts
 
 	if [[ -n "$f_help" ]]; then
 		>&2 print -l $usage
@@ -144,6 +132,7 @@ function main {
 	local BORG_CONFIG_DIR="$_xdg/borg"
 	local OVERRIDE_FILE="$BORG_CONFIG_DIR/borg-config.override.json"
 	local REPO="$MOUNTPOINT/borg"
+	[[ "$MOUNTPOINT" == /* ]] || { print_fn -e "The mountpoint must be an absolute path: %s" "$MOUNTPOINT"; exit 1; }
 
 	# --- 1. Format (opt-in, destructive) ---
 	if (( DO_FORMAT )); then
@@ -193,23 +182,39 @@ function main {
 
 	systemctl daemon-reload
 	systemctl enable --now "$UNIT_NAME" || { print_fn -e "Failed to enable/start %s" "$UNIT_NAME"; exit 1; }
-	if ! findmnt --target "$MOUNTPOINT" >/dev/null; then
+	# --mountpoint, not --target: that one also finds the filesystem holding the directory.
+	if ! findmnt --mountpoint "$MOUNTPOINT" >/dev/null; then
 		print_fn -e "%s is not mounted after starting the unit." "$MOUNTPOINT"
 		exit 1
 	fi
 	print_fn -s "Mounted: %s" "$MOUNTPOINT"
 
 	# --- 3. Ownership: mountpoint to the user, borg/ kept root-owned ---
-	chown "$BORG_USER":"$BORG_USER" "$MOUNTPOINT"
+	chown "$BORG_USER": "$MOUNTPOINT"
 	install -d -m 0755 -o root -g root "$REPO"
 
 	# --- 4. Passphrase + systemd-creds credential ---
 	install -d -m 0700 -o root -g root /etc/borg
+	local -r cred_path="$CRED_DIR/$CRED_NAME.cred"
 	if [[ ! -f /etc/borg/passphrase ]]; then
-		openssl rand -base64 48 > /etc/borg/passphrase
+		if [[ -f "$cred_path" ]]; then
+			# A new passphrase wouldn't match the credential the service uses.
+			print_fn -e "/etc/borg/passphrase is missing, but %s exists. Restore it with: systemd-creds decrypt --name=%s %s /etc/borg/passphrase" \
+				"$cred_path" "$CRED_NAME" "$cred_path"
+			exit 1
+		fi
+		local passphrase
+		passphrase=$(openssl rand -base64 48) && [[ -n "$passphrase" ]] \
+			|| { print_fn -e "Couldn't generate a passphrase with openssl."; exit 1; }
+		print -r -- "$passphrase" > /etc/borg/passphrase || exit 1
+		unset passphrase
 		chmod 0400 /etc/borg/passphrase
 		chown root:root /etc/borg/passphrase
 		print_fn -s "Generated borg passphrase: /etc/borg/passphrase"
+		print_fn -w "Keep a copy of it off this machine: without it no backup can be restored, and the only other copy is inside the backups."
+	elif [[ ! -s /etc/borg/passphrase ]]; then
+		print_fn -e "/etc/borg/passphrase is empty. Delete it to have one generated, unless a repo was already created with an empty passphrase."
+		exit 1
 	else
 		print_fn -i "Passphrase already present: /etc/borg/passphrase (kept)"
 	fi
@@ -217,7 +222,6 @@ function main {
 	if (( ! SKIP_CRED )); then
 		if command-has systemd-creds; then
 			install -d -m 0700 -o root -g root "$CRED_DIR"
-			local cred_path="$CRED_DIR/$CRED_NAME.cred"
 			if [[ -f "$cred_path" ]]; then
 				print_fn -i "Encrypted credential already present: %s (kept)" "$cred_path"
 			else
@@ -232,16 +236,17 @@ function main {
 	fi
 
 	# --- 5. Point the override config at this repo ---
-	mkdir -p "$BORG_CONFIG_DIR"
+	[[ -d "$BORG_CONFIG_DIR" ]] || install -d -o "$BORG_USER" -g "$(id -gn "$BORG_USER")" "$BORG_CONFIG_DIR"
 	local merged
 	if [[ -f "$OVERRIDE_FILE" ]]; then
-		merged=$($JQ --arg r "$REPO" '.repo = $r' "$OVERRIDE_FILE") \
+		merged=$(jaq --arg r "$REPO" '.repo = $r' "$OVERRIDE_FILE") \
 			|| { print_fn -e "Failed to update %s" "${OVERRIDE_FILE:t}"; exit 1; }
 	else
-		merged=$($JQ -n --arg r "$REPO" '{repo: $r}')
+		merged=$(jaq -n --arg r "$REPO" '{repo: $r}')
 	fi
-	print -r -- "$merged" > "$OVERRIDE_FILE"
-	chown "$BORG_USER":"$BORG_USER" "$OVERRIDE_FILE"
+	print -r -- "$merged" | file_replace "$OVERRIDE_FILE" \
+		|| { print_fn -e "Failed to write %s" "$OVERRIDE_FILE"; exit 1; }
+	chown "$BORG_USER": "$OVERRIDE_FILE"
 	print_fn -s "Override repo set to %s in %s" "$REPO" "${OVERRIDE_FILE:t}"
 
 	# --- 6. Initialize the repo ---
@@ -250,7 +255,9 @@ function main {
 	elif [[ -f "$REPO/config" ]]; then
 		print_fn -i "Repo already initialized: %s" "$REPO"
 	else
-		if BORG_PASSCOMMAND="cat /etc/borg/passphrase" borg init --encryption="$ENCRYPTION" "$REPO"; then
+		# The same directories as borg-backup.zsh uses, instead of root's ~/.cache and ~/.config
+		if BORG_CONFIG_DIR="$BORG_CONFIG_DIR" XDG_CACHE_HOME="$HOME/.local/cache" \
+			BORG_PASSCOMMAND="cat /etc/borg/passphrase" borg init --encryption="$ENCRYPTION" "$REPO"; then
 			print_fn -s "Initialized repo (%s): %s" "$ENCRYPTION" "$REPO"
 		else
 			print_fn -e "borg init failed."

@@ -109,10 +109,12 @@ function _steam_find_apps {
 	(( ${#manifests} )) || return 0
 
 	for line in "${(@f)$(awk '
+		# Digits only: these end up in zsh arithmetic, which runs $(...) in a value
+		function num(key) { gsub(/[^0-9]/, "", v[key]); return v[key] }
 		function flush() {
-			if (v["appid"] != "")
-				print v["appid"] "\t" v["name"] "\t" v["StateFlags"] "\t" v["SizeOnDisk"] "\t" \
-					v["LastUpdated"] "\t" v["LastPlayed"] "\t" v["buildid"] "\t" v["installdir"] "\t" lib
+			if (num("appid") != "")
+				print v["appid"] "\t" v["name"] "\t" num("StateFlags") "\t" num("SizeOnDisk") "\t" \
+					num("LastUpdated") "\t" num("LastPlayed") "\t" v["buildid"] "\t" v["installdir"] "\t" lib
 			split("", v)
 			depth = 0
 		}

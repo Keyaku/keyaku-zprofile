@@ -1,4 +1,4 @@
-#!/usr/bin/env zsh
+#!/usr/bin/zsh -f
 
 # Borg backup runner.
 #
@@ -33,33 +33,21 @@ ZDOTDIR=$(
 	while [[ $d != / && ! -e $d/.zshenv ]]; do d=${d:h}; done
 	print -r -- $d
 )
-if ! typeset -f _zsh_source_dir >/dev/null; then
-	# Outside an interactive/login shell (sudo without -E, systemd) the env
-	# framework was never loaded. Pull it in via .zshenv — but zstages/env
-	# re-derives ZDOTDIR from root's $XDG_CONFIG_HOME as a side effect, so stash
-	# our value and restore it before bootstrap consumes it.
-	typeset _zdotdir=$ZDOTDIR
-	source "${ZDOTDIR}/.zshenv"
-	ZDOTDIR=$_zdotdir
-	unset _zdotdir
-fi
+# -f in the shebang, and no .zshenv here: as root this needs the functions in lib/, not
+# root's startup files, the user's settings or every extension's environment.
+# Borg and rclone keep their caches where the environment stage would have put them.
+export XDG_CACHE_HOME="$HOME/.local/cache"
 source "${ZDOTDIR}/lib/script/bootstrap.zsh"
 
 command-has -v borg || exit 1
-if command-has jaq; then
-	readonly JQ=jaq
-elif command-has jq; then
-	readonly JQ=jq
-else
-	print_fn -e "Neither jaq nor jq is installed."
-	exit 1
-fi
+# bootstrap.zsh makes `jaq` fall back to jq.
+command-has jaq || { print -u2 -- "$THIS: neither jaq nor jq is installed."; exit 1 }
 
 readonly -a usage=(
 	"Usage: ${THIS} [OPTION...]"
 	"\t[-h|--help]                Print this help message"
 	"\t[-n|--dry-run]             Pass --dry-run to borg create; skip prune/compact/sync"
-	"\t[-p|--passphrase[=VAL]]    Use VAL as repo passphrase; if omitted, read from stdin"
+	"\t[-p|--passphrase[=VAL]]    Use VAL as repo passphrase (visible to other users in the process list); if omitted, read from stdin"
 	""
 	"PASSPHRASE RESOLUTION (in order)"
 	"\t1. -p/--passphrase flag (explicit value or stdin prompt)"
@@ -122,7 +110,8 @@ function main {
 
 	# --- Passphrase ---
 	if (( ${#f_pass} )); then
-		local pass="${f_pass[-1]}"
+		# zparseopts leaves the option and its optional value in one element.
+		local pass="${${f_pass[-1]#(--passphrase|-p)}#=}"
 		if [[ -z "$pass" ]]; then
 			read -rs "pass?Enter borg passphrase: "
 			print  # newline after hidden input
@@ -146,7 +135,7 @@ function main {
 	if [[ -f "$BORG_OVERRIDE_FILE" ]]; then
 		# Stream both files through stdin: jaq's -s only slurps the first file
 		# argument, so pass them concatenated instead of as multiple args.
-		_merged_config=$(cat "$BORG_CONFIG_FILE" "$BORG_OVERRIDE_FILE" | $JQ -s '.[0] * .[1]') || {
+		_merged_config=$(cat "$BORG_CONFIG_FILE" "$BORG_OVERRIDE_FILE" | jaq -s '.[0] * .[1]') || {
 			print_fn -e "Failed to parse or merge %s" "${BORG_OVERRIDE_FILE:t}"
 			exit 1
 		}
@@ -155,9 +144,9 @@ function main {
 
 	function _cfg {
 		if [[ -n "$_merged_config" ]]; then
-			$JQ -r "$1" <<< "$_merged_config"
+			jaq -r "$1" <<< "$_merged_config"
 		else
-			$JQ -r "$1" "$BORG_CONFIG_FILE"
+			jaq -r "$1" "$BORG_CONFIG_FILE"
 		fi
 	}
 
@@ -167,6 +156,10 @@ function main {
 	local EXCLUDE_ALL=$(_cfg '.exclude_lists.all')
 	local LOG_DIR=$(_cfg '.log_dir')
 	[[ -z "$LOG_DIR" || "$LOG_DIR" == "null" ]] && LOG_DIR="/var/log/borg"
+	if [[ -z "$BORG_REPO" || "$BORG_REPO" == "null" ]]; then
+		print_fn -e "No .repo configured; set it in %s" "$BORG_OVERRIDE_FILE"
+		exit 1
+	fi
 	export BORG_REPO
 
 	# --- Build --exclude-from arguments ---
@@ -198,6 +191,11 @@ function main {
 	# --- Build backup paths ---
 	# (@f) splits on newlines into a proper zsh array
 	local -a backup_paths=("${(@f)$(_cfg '.backup_paths[]')}")
+	backup_paths=("${(@)backup_paths:#}")
+	if (( ! ${#backup_paths} )); then
+		print_fn -e "No .backup_paths configured."
+		exit 1
+	fi
 
 	# --- rclone configuration ---
 	local RCLONE_ENABLED=$(_cfg '.rclone.enabled')
@@ -210,8 +208,9 @@ function main {
 
 	# --- Export Flatpak app list before backgrounding ---
 	# The resulting file lives inside BORG_CONFIG_DIR, so it's captured by the backup.
+	# Run as the user, who sees their own apps and the system's; root would miss the former.
 	if command-has flatpak; then
-		if flatpak list --app --columns=application,branch,origin \
+		if sudo -H -u "$BORG_USER" flatpak list --app --columns=application,branch,origin \
 			> "$BORG_CONFIG_DIR/backup_lists/flatpak-apps.lst"; then
 			print_fn -i "Flatpak app list saved: %s" "$BORG_CONFIG_DIR/backup_lists/flatpak-apps.lst"
 		else
@@ -290,14 +289,18 @@ function main {
 		# --- rclone sync ---
 		local -i rclone_exit=0
 		if [[ "$RCLONE_ENABLED" == "true" ]]; then
-			if [[ ! -f "$RCLONE_CONFIG" ]]; then
+			if (( backup_exit > 1 || prune_exit > 1 || compact_exit > 1 )); then
+				# sync mirrors deletions and damage too; keep the good remote copy.
+				_info "Skipping the cloud sync because of the errors above"
+			elif [[ ! -f "$RCLONE_CONFIG" ]]; then
 				_info "rclone sync is enabled, but '$RCLONE_CONFIG' not found."
-				rclone_exit=1
+				rclone_exit=2
 			else
 				local -a rclone_args=(-L -v)
 				_info "Synchronizing with the cloud (rclone => $RCLONE_NAME)"
 				rclone --config="$RCLONE_CONFIG" sync "${(@)rclone_args}" "$BORG_REPO" "$RCLONE_NAME:$RCLONE_REMOTE_PATH"
-				rclone_exit=$?
+				# rclone's 1 is an error, borg's 1 only a warning.
+				(( $? == 0 )) || rclone_exit=2
 			fi
 		fi
 
@@ -318,19 +321,26 @@ function main {
 	trap 'print "$(now) Backup interrupted"; exit 2' INT TERM
 
 	# --- Launch: foreground for systemd and dry runs, detached otherwise ---
+	local -i exit_code=0
 	if [[ -n "$INVOCATION_ID" ]] || (( DRY_RUN )); then
-		_run_backup
+		_run_backup || exit_code=$?
 	else
 		local DATED_LOG="$LOG_DIR/backup-$(date +%Y-%m-%d_%H-%M).log"
 
 		# Delete logs older than 15 days
 		find "$LOG_DIR" -name 'backup-*.log' -mtime +15 -delete
 
+		# The log lists every file under /root, /etc and the homes: root's eyes only.
+		umask 077
 		_run_backup >> "$DATED_LOG" 2>&1 &!
 		print_fn -s "Backup started in background (PID $!)."
 		print "Follow progress with: tail -f $DATED_LOG"
 	fi
 	trap - INT TERM
+
+	# Let systemd see failures. Borg's warnings (1, e.g. a file that changed while
+	# being read) are normal on a live system and only show in the log.
+	(( exit_code <= 1 )) || exit $exit_code
 }
 
 main "$@"

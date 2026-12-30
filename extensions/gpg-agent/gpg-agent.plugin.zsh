@@ -9,7 +9,7 @@
 # (e.g. a conf synced from another OS) is replaced. Pure zsh: no forks unless
 # something changes (the conf file is tiny, so $(<file) is cheap).
 () {
-	local conf="$GNUPGHOME/gpg-agent.conf"
+	local conf="${GNUPGHOME:-$HOME/.gnupg}/gpg-agent.conf"
 	local pinentry=${commands[pinentry]}
 	[[ -n "$pinentry" ]] || return
 
@@ -21,10 +21,10 @@
 
 	if [[ -n "$current" ]]; then
 		lines=("${(@)lines/#$current/pinentry-program $pinentry}")
-		print -rl -- $lines > "$conf"
+		print -rl -- "${(@)lines}" >| "$conf"
 		print_fn -i "gpg-agent: pinentry-program '$current_prog' doesn't exist; set to '$pinentry' in $conf (edit that line to undo)"
 	else
-		print -r -- "pinentry-program $pinentry" >> "$conf"
+		append_line "$conf" "pinentry-program $pinentry"
 	fi
 	(( ${+commands[gpgconf]} )) && gpgconf --reload gpg-agent &>/dev/null
 }
@@ -44,7 +44,7 @@ fi
 # `gpgconf` probes per shell, ~4ms, unused here since SSH_AUTH_SOCK comes from the
 # dedicated ssh-agent.service).
 export GPG_TTY=$TTY
-(( ${+commands[add-zsh-hook]} )) || autoload -Uz add-zsh-hook
+autoload -Uz add-zsh-hook
 if (( ! ${+functions[_gpg_agent_update_tty]} )); then
 	# Keep gpg-agent's notion of the active tty current so pinentry targets the
 	# terminal the command was launched from.

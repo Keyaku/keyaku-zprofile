@@ -20,11 +20,11 @@
 	done
 	[[ -f "$ssh_config" ]] || return
 
-	local sshCommand=$(git config --global --get core.sshCommand)
-	if [[ ${sshCommand:0:3} != 'ssh' ]]; then
-		# git only writes to the XDG file if it exists; otherwise it creates ~/.gitconfig
-		[[ -e "$HOME/.gitconfig" || -e "$xdg_gitconfig" ]] \
-			|| { mkdir -p "${xdg_gitconfig:h}" && : > "$xdg_gitconfig" }
-		git config --global core.sshCommand "ssh -F $ssh_config"
-	fi
+	# Set in an included file, or to something other than ssh: the user's choice
+	[[ -z "$(git config --global --includes --get core.sshCommand)" ]] || return
+	# git only writes to the XDG file if it exists; otherwise it creates ~/.gitconfig
+	[[ -e "$HOME/.gitconfig" || -e "$xdg_gitconfig" ]] \
+		|| { mkdir -p "${xdg_gitconfig:h}" && : > "$xdg_gitconfig" }
+	git config --global core.sshCommand "ssh -F $ssh_config" \
+		&& print_fn -i "Set git's core.sshCommand to use $ssh_config (undo: git config --global --unset core.sshCommand, and zext --off git)"
 }

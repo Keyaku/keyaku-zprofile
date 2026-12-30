@@ -1,0 +1,63 @@
+# Spinner animations. Safe in every shell: where there is no terminal to draw on,
+# they just run the command. Two APIs:
+#
+#   spin "Message" -- cmd args...     # run a command with a spinner (preferred)
+#   spinner_start "Message"           # block form: wrap arbitrary work
+#   print -- "result line"            # ANY output interleaves cleanly (see below)
+#   spinner_stop $?
+#
+# Transparent output
+# -------------------
+# While a spinner is active, the shell's stdout AND stderr are funnelled into a
+# single renderer process that owns the terminal: it animates the spinner and
+# relays the caller's output above it. So plain `print`, `echo`, `print_fn`, and
+# even external-command output interleave with no helper. `spinner_print` is
+# kept only as a back-compat alias for plain `print`.
+#
+# Caveats:
+#   - External (C) programs block-buffer when their stdout is a pipe rather than
+#     a tty, so their output may appear in chunks or only at exit. zsh builtins
+#     (print/echo/print_fn) write immediately and are unaffected.
+#   - Partial lines (`print -n`, single-line progress bars) are held by the
+#     renderer until a newline arrives.
+#
+# Safety guarantees:
+#   - No-op (command still runs) when stderr is not a TTY, so pipes, logs and
+#     non-interactive contexts are never corrupted.
+#   - fd 1/2 are always restored, even on SIGINT (TRAPINT) or error (`spin`'s
+#     `always {}`), so the shell can never end up writing into a dead pipe.
+#   - The cursor is hidden/restored by the renderer; the spinner row is wiped
+#     with \e[0K so no frame residue is left.
+#
+# This one sets the frames and the shared state, before the first use.
+function _spinner_setup {
+	# Space-separated frames + per-style interval (seconds). Override the default
+	# style per session with `SPINNER_STYLE=<name>`.
+	typeset -gA _SPINNER_FRAMES _SPINNER_INTERVALS
+	_SPINNER_FRAMES=(
+		dots   '⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏'
+		line   '- \ | /'
+		moon   '◐ ◓ ◑ ◒'
+		mood   ":( :| :) :D"
+		gem    '◇ ◈ ◆'
+		circle '⚬ ⚭ ⚮ ⚯'
+		shade  '░ ▒ ▓ █ ▓ ▒'
+		pulse  '☉ ◎ ◉ ● ◉'
+		heart  '❤ ♥ ♡'
+		star   '✧ ☆ ★ ✪ ◌ ✲'
+		yinyang '● ◕ ☯ ◔ ◕'
+	)
+	_SPINNER_INTERVALS=(
+		dots 0.08  line 0.1   moon 0.18  mood 0.4  gem 0.25
+		circle 0.2 shade 0.12 pulse 0.12 heart 0.15 star 0.1 yinyang 0.2
+	)
+
+	: ${SPINNER_STYLE:=dots}
+
+	# Module-level state for the block-form API.
+	typeset -g  _SPINNER_PID=          # renderer pid
+	typeset -g  _SPINNER_TTY=          # 1 = active on a tty, 0 = inert, '' = stopped
+	typeset -gi _SPINNER_O1 _SPINNER_O2 _SPINNER_FD   # saved fd1, fd2, FIFO write end
+	typeset -g  _SPINNER_OLD_TRAPINT=
+	typeset -gi _SPINNER_HAD_TRAPINT=0
+}

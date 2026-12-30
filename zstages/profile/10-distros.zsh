@@ -8,18 +8,13 @@ if whatami Debian; then
 	# Debian uses ridiculous tricks to set PATH, PS1 and BASH, and loading /etc/profile.d.
 	# We can't have that, so I'll just use the tools from this environment to set things up.
 	addpath /usr/local/sbin /usr/local/bin /usr/sbin
-	_zsh_source_dir /etc/profile.d profile.d '*.sh'
-
-	# Snippet taken from Arch's /etc/profile:
-	# Source global bash config, when interactive but not posix or sh mode
-	if test "$BASH" && \
-		test "$PS1" && \
-		test -z "$POSIXLY_CORRECT" && \
-		test "${0#-}" != sh && \
-		test -r /etc/bash.bashrc
-	then
-		. /etc/bash.bashrc
-	fi
+	# They're written for sh: as zsh code, a glob without matches ends the script
+	# and unquoted variables don't split into words.
+	local profile_file
+	for profile_file in /etc/profile.d/*.sh(N.); do
+		emulate sh -c '_zsh_source_file "$profile_file" profile.d'
+	done
+	unset profile_file
 
 	# Replicate Arch's /etc/profile.d/flatpak-bindir.sh, missing in Debian
 	if [[ ! -f /etc/profile.d/flatpak-bindir.sh ]]; then

@@ -1,7 +1,11 @@
 if ! whatami Android; then
 	### Session type (X11, Wayland) configuration
-	if [[ -z "${XDG_SESSION_TYPE}" ]] && command-has loginctl; then
-		export XDG_SESSION_TYPE="$(loginctl show-session $(awk '/tty/ {print $1}' <(loginctl)) -p Type | awk -F= '{print $2}')"
+	# `auto` is this shell's session or, outside of any (e.g. a tmux server started
+	# by a user unit), the user's graphical one
+	if [[ -z "${XDG_SESSION_TYPE}" ]] && (( ${+commands[loginctl]} )) && has_systemd; then
+		local session_type
+		session_type="$(loginctl show-session auto -p Type --value 2>/dev/null)" && [[ -n "$session_type" ]] && \
+			export XDG_SESSION_TYPE="$session_type"
 	fi
 
 # if actually on Android (Termux)
@@ -13,9 +17,7 @@ elif (( ${+TERMUX_VERSION} )) && [[ "${TERMUX__PREFIX:P}" == "/data/data/com.ter
 	fi
 	# Apply rish (Shizuku) configuration
 	if [[ -d "$HOME"/.termux/rish.d && -f "$HOME"/.termux/rish.d/rish ]]; then
-		(rish_exec=($(echo "$HOME"/.termux/rish.d/rish(.NxE)))
-			(( 0 == ${#rish_exec} )) && chmod ug+x "$HOME"/.termux/rish.d/rish
-		)
+		[[ -x "$HOME"/.termux/rish.d/rish ]] || chmod ug+x "$HOME"/.termux/rish.d/rish
 		if [[ ! -L "$HOME"/.local/bin/rish ]]; then
 			rm -f "$HOME"/.local/bin/rish
 			ln -s "$HOME"/.termux/rish.d/rish "$HOME"/.local/bin/rish && \
@@ -31,7 +33,7 @@ elif (( ${+TERMUX_VERSION} )) && [[ "${TERMUX__PREFIX:P}" == "/data/data/com.ter
 			""
 			"  -o OUTPUT  output path (default: \$HOME/storage/downloads/termux-backup.tar.gz)"
 		)
-		local -a o_output
+		local -a o_output o_help
 		zparseopts -D -F -K -- \
 			o:=o_output	\
 			{h,-help}=o_help \
@@ -76,9 +78,12 @@ elif (( ${+TERMUX_VERSION} )) && [[ "${TERMUX__PREFIX:P}" == "/data/data/com.ter
 			print_fn -e "Output file exists and is not writable: ${output}"
 			return 1
 		fi
-		print_fn -i "Backing up Termux to ${output}"
-		if ! tar -zcf "${output}" -C "${src}" ./home ./usr; then
-			local -ri rc=$?
+		spin "Backing up Termux to ${output}" -- tar -zcf "${output}" -C "${src}" ./home ./usr
+		local -ri rc=$?
+		if (( rc == 1 )); then
+			# GNU tar: some files changed while being read, the archive is complete
+			print_fn -w "Some files changed during the backup, their copies may be inconsistent (see above)"
+		elif (( rc )); then
 			print_fn -e "tar failed (exit ${rc})"
 			return ${rc}
 		fi
@@ -88,7 +93,7 @@ elif (( ${+TERMUX_VERSION} )) && [[ "${TERMUX__PREFIX:P}" == "/data/data/com.ter
 		# the backup is self-contained, no dependency on this zsh setup.
 		local -r script="${output%.tar.gz}-restore.sh"
 		local -r backup_basename="${output:t}"
-		if ! cat >"${script}" <<-EOF
+		if ! cat >|"${script}" <<-EOF
 			#!/data/data/com.termux/files/usr/bin/sh
 			# Restore a Termux backup created by termux_backup.
 			# Run from inside Termux. Destructive: replaces files under
@@ -106,10 +111,10 @@ elif (( ${+TERMUX_VERSION} )) && [[ "${TERMUX__PREFIX:P}" == "/data/data/com.ter
 		then
 			print_fn -w "Could not write companion restore script to ${script}"
 		else
-			chmod +x "${script}" 2>/dev/null
 			print_fn -s "Restore script written to ${script}"
+			# Shared storage is mounted noexec, so it can't be run directly
+			print_fn -s "To restore, run: sh ${(q)script}"
 		fi
-		print_fn -s "To restore, run: ${script}"
 	}
 
 	function termux_pkgmgr {
@@ -346,8 +351,15 @@ elif (( ${+TERMUX_VERSION} )) && [[ "${TERMUX__PREFIX:P}" == "/data/data/com.ter
 		fi
 		if [[ -f "$staging/SYMLINKS.txt" ]]; then
 			print_fn -i "Re-creating symlinks from SYMLINKS.txt..."
-			( cd "$staging" && awk -F '←' '{ system("ln -s -- \"" $1 "\" \"" $2 "\"") }' SYMLINKS.txt ) \
-				|| print_fn -w "Symlink replay reported errors"
+			(
+				cd "$staging" || exit 1
+				local link
+				local -i failed=0
+				while IFS= read -r link || [[ -n "$link" ]]; do
+					ln -s -- "${link%%←*}" "${link#*←}" || failed=1
+				done < SYMLINKS.txt
+				exit failed
+			) || print_fn -w "Symlink replay reported errors"
 		else
 			print_fn -w "No SYMLINKS.txt in bootstrap; skipping symlink replay"
 		fi
@@ -579,7 +591,7 @@ elif (( ${+TERMUX_VERSION} )) && [[ "${TERMUX__PREFIX:P}" == "/data/data/com.ter
 		# Write aside, then rename: a partial settings.json would disable all of it
 		local tmp
 		mkdir -p "${settings:h}" && tmp="$(mktemp "${settings}.XXXXXX")" || return 1
-		if ! print -r -- "$updated" >"$tmp" || ! mv -f "$tmp" "$settings"; then
+		if ! print -r -- "$updated" >|"$tmp" || ! mv -f "$tmp" "$settings"; then
 			rm -f "$tmp"
 			print_fn -e "Could not write ${settings}"
 			return 1

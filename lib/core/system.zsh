@@ -1,103 +1,12 @@
-# The repo this environment runs from. Usually $ZDOTDIR itself, but root's sparse
-# ZDOTDIR (see setup_root) only links lib/ and friends, so resolve this file's
-# real path instead; repo-level files like conf/vendor.tsv live there.
+# The repo this environment runs from: this file's real path, since a ZDOTDIR can
+# link to one elsewhere. Repo-level files like conf/vendor.tsv live there. Root has
+# a copy instead (see conf/setup/root.zsh), which counts as its own repo.
 typeset -g ZPROFILE_REPO=${${(%):-%x}:A:h:h:h}
-
-# Sleeps while displaying a message
-function sleep_for {
-	local -r usage=(
-		"Usage: ${funcstack[1]} [OPTION...] [-t|--time=]<time_amount>"
-		"\t[-h|--help]                    : Print this help message"
-		"\t[-t|--time] <amount>           : Time to sleep in seconds"
-		"\t[-m|--msg|--message] <message> : Message to display. Default: 'Time left'"
-		"\t[-c|--clear]                   : Clear the countdown line on completion"
-	)
-
-	## Setup parseopts
-	local f_help f_amount f_msg f_clear
-	zparseopts -D -F -K -- \
-		{h,-help}=f_help \
-		{t,-time}:=f_amount \
-		{m,-msg,-message}:=f_msg \
-		{c,-clear}=f_clear \
-		|| return $?
-
-	## Help/usage message
-	if [[ -n "$f_help" ]]; then
-		>&2 print -l $usage
-		return 0
-	fi
-
-	## Parse arguments
-	local -i amount=0
-	local msg
-	[[ -n "$f_amount" ]] && amount=${f_amount[-1]}
-	[[ -n "$f_msg" ]] && msg=${f_msg[-1]}
-
-	# Consume remaining positional arguments
-	local arg
-	for arg; do
-		if (( ! $amount )) && [[ $arg == <-> ]]; then
-			amount=$arg
-		elif [[ -z "$msg" ]]; then
-			msg="$arg"
-		else
-			print_fn -e "Unknown argument: '%s'" "$arg"
-			return 1
-		fi
-	done
-
-	# Validate amount
-	check_argc $# 0 || return 1
-	(( amount > 0 )) || return 0
-
-	# Setting default message
-	msg="${msg:-Time left}"
-
-	zmodload zsh/datetime
-
-	local stop_fn
-	stop_fn() {
-		tput cnorm
-		trap - SIGINT SIGTERM
-		unfunction stop_fn
-		[[ -z "${1+x}" && -n "$f_clear" ]] || echo
-		if [[ "${1+x}" ]]; then
-			kill -INT $$
-		fi
-	}
-
-	trap 'stop_fn 1' SIGINT SIGTERM
-	tput civis
-
-	local -F start_time=$EPOCHREALTIME
-	local -F end_time=$(( start_time + amount ))
-	local -i remaining
-
-	while (( EPOCHREALTIME < end_time )); do
-		remaining=$(( end_time - EPOCHREALTIME ))
-		printf "\r%s: %d\033[0K" "$msg" $(( remaining + 1 ))
-		sleep $(( remaining - int(remaining) > 0 ? remaining - int(remaining) : 1 ))
-	done
-
-	if [[ -n "$f_clear" ]]; then
-		printf "\r\033[0K"
-	fi
-
-	stop_fn
-}
-
-# Kills/clears zombie processes
-function kill_zombies {
-	ps -A -ostat,ppid | awk '/[zZ]/{ print $2 }' | xargs -r kill -HUP
-}
-
 
 ### Systemd
 function has_systemd {
 	[[ -d /run/systemd/system ]] \
-		&& [[ "$(</proc/1/comm)" == "systemd" ]] \
-		&& (( ${#:-/run/systemd/sessions/<->##(N-.)} ))
+		&& [[ "$(</proc/1/comm)" == "systemd" ]] 2>/dev/null  # hidden with hidepid
 }
 
 # True only when the user's own session bus is reachable (i.e. safe to call `systemctl --user`)
@@ -178,7 +87,9 @@ function _ztoggle {
 		-* ) print_fn -e "Unknown option: $arg"; >&2 print -l $usage; return 1 ;;
 		* )
 			[[ -z "$flag" ]] && { print_fn -e "'$arg' must follow --on or --off"; return 1 }
-			[[ "$arg" == '*' ]] || (( ${known[(Ie)$arg]} )) || print_fn -w "No such ${kind}: $arg"
+			# Silent elsewhere: settings.zsh runs in every shell, and an
+			# extension removed upstream would make cron and scp print this
+			[[ ! -o interactive || "$arg" == '*' ]] || (( ${known[(Ie)$arg]} )) || print_fn -w "No such ${kind}: $arg"
 			zstyle "${ctx}:${arg}" enabled $state
 			pending=0
 		;;

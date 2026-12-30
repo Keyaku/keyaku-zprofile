@@ -25,6 +25,7 @@ function list_options {
 		{H,-hint}:=o_hint \
 		{h,-help}=o_help \
 	|| { >&2 print -l $usage; return 2 }
+	zopt_values o_noun o_current o_hint
 	if (( ${#o_help} )); then >&2 print -l $usage; return 0; fi
 	check_argc $# 1 || { >&2 print -l $usage; return 2 }
 
@@ -90,6 +91,7 @@ function gpu-list {
 		{h,-help}=f_help \
 		{t,-tool}:=f_tool \
 		|| return $?
+	zopt_values f_tool
 
 	## Help/usage message
 	if { (( ! $# )) && [[ -z "${f_tool}" ]] } || [[ "$f_help" ]]; then
@@ -156,7 +158,7 @@ function sysbinpath {
 # Memory tools
 # ============================================================================
 function meminfo {
-	local -r usage=("Usage: ${funcstack[1]} [OPTION...] IP_ADDRESS"
+	local -r usage=("Usage: ${funcstack[1]} [OPTION...]"
 		"\t[-h|--help]"
 		"\t[-a|--all]   : Prints Usable memory / Total memory (default)"
 		"\t[-f|--free]  : Prints Usable memory"
@@ -177,7 +179,7 @@ function meminfo {
 		>&2 print -l $usage
 		[[ "$f_help" ]]; return $?
 	## Default --all flag
-	elif (( ! $# )); then
+	elif [[ -z "$f_free$f_total" ]]; then
 		f_all=1
 	fi
 
@@ -188,6 +190,7 @@ function meminfo {
 	}
 
 	local -A meminfo
+	local key val
 	while IFS=: read -r key val; do
 		meminfo[${key// /}]=${val// /}
 	done < /proc/meminfo
@@ -231,7 +234,8 @@ function disk_speedtest {
 		1M:10k::
 		512:1000:dsync:
 	)
-	local idx_test idx_params
+	local idx_test idx_params tmp_dir
+	tmp_dir=$(mktemp -d) || return 1
 	for ((idx_test=1; idx_test <= ${#dd_line[@]}; idx_test++)); do
 		local line="${dd_line[$idx_test]}"
 		local params=("${(@s/:/)line}")
@@ -246,8 +250,8 @@ function disk_speedtest {
 		done
 
 		echo "Testing for ${params[1]} blocks in ${params[2]} iteration(s)"
-		dd if=/dev/zero of=/tmp/test${idx_test}.img ${args[@]}
+		dd if=/dev/zero of="$tmp_dir/test${idx_test}.img" ${args[@]}
 	done
 
-	rm -f /tmp/test*.img
+	rm -rf "${tmp_dir:?}"
 }

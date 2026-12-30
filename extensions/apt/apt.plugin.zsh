@@ -7,7 +7,8 @@ whatami Debian Ubuntu Android || return
 # the pacman db directory is the authoritative signal.
 [[ -d "${TERMUX__PREFIX:-}/var/lib/pacman/local" ]] && return
 
-local SUDO=$(whatami Android || echo "sudo ")
+local SUDO="sudo "
+if (( EUID == 0 )) || whatami Android; then SUDO=""; fi
 
 ### APT-related aliases
 alias apt-update="${SUDO}apt update"
@@ -24,11 +25,10 @@ alias apt-unhold="${SUDO}apt-mark unhold"
 alias apt-holds="apt-mark showhold"
 
 # Leaf orphans: installed library packages with no installed reverse-deps.
-# Scans every libs/oldlibs package, so it can take a while — wrap the loop in
-# `spin` (lib/interactive/spinner.zsh) for a liveness indicator.
+# Scans every libs/oldlibs package, so it can take a while, hence the spinner.
 function apt-orphans {
 	local -a libs
-	libs=( ${(f)"$(dpkg-query -W -f='${Package} ${Section} ${Essential} ${Priority}\n' | awk '$2~/libs|oldlibs/ && $3!="yes" && $4!~/required|important/{print $1}')"} )
+	libs=( ${(f)"$(dpkg-query -W -f='${db:Status-Status}\t${Package}\t${Section}\t${Essential}\t${Priority}\n' | awk -F'\t' '$1=="installed" && $3~/libs/ && $4!="yes" && $5!~/required|important/{print $2}')"} )
 	local -ir total=${#libs}
 
 	spinner_start "Scanning ${total} library packages for orphans"
@@ -43,13 +43,17 @@ function apt-orphans {
 # apt-cache search with an [installed] marker on already-installed packages.
 function apt-search {
 	check_argc $# 1 || return
-	local line pkg
+	local line
+	# One query for all packages: a dpkg-query per result takes minutes on broad searches
+	local -A installed
+	for line in ${(f)"$(dpkg-query -W -f='${db:Status-Status} ${Package}\n')"}; do
+		[[ "$line" == "installed "* ]] && installed[${line#* }]=1
+	done
 	apt-cache search -- "$@" | while IFS= read -r line; do
-		pkg=${line%% *}
-		if dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q '^install ok installed$'; then
-			print -- "[installed] $line"
+		if (( ${+installed[${line%% *}]} )); then
+			print -r -- "[installed] $line"
 		else
-			print -- "            $line"
+			print -r -- "            $line"
 		fi
 	done
 }
@@ -63,7 +67,7 @@ function apt-why {
 		return 1
 	fi
 	local mark=manual
-	apt-mark showauto 2>/dev/null | grep -qx "$pkg" && mark=auto
+	apt-mark showauto 2>/dev/null | grep -Fqx -- "$pkg" && mark=auto
 	print_fn -i "$pkg (${mark})"
 	print_fn -i "Reverse dependencies (installed):"
 	apt-cache rdepends --installed "$pkg" 2>/dev/null | sed '1,2d' | sort -u
@@ -85,10 +89,12 @@ function apt-files {
 	fi
 }
 
-# Pretty-print apt history (install/remove/upgrade actions) from apt's log.
+# Pretty-print apt history (install/remove/upgrade actions) from apt's logs,
+# oldest first.
 function apt-history {
 	local -a logs
-	logs=( /var/log/apt/history.log(N) /var/log/apt/history.log.*.gz(N) )
+	local -r log="${TERMUX__PREFIX:-}/var/log/apt/history.log"
+	logs=( "$log".*.gz(NnOn) "$log"(N) )
 	(( ${#logs} )) || { print_fn -w "No apt history logs found."; return 1; }
 
 	local f
@@ -109,7 +115,8 @@ function apt-history {
 function apt-size {
 	check_argc $# 0 1 || return
 	local -ir n=${1:-20}
-	dpkg-query -W -f='${Installed-Size}\t${Package}\n' \
+	dpkg-query -W -f='${db:Status-Status}\t${Installed-Size}\t${Package}\n' \
+		| awk -F'\t' '$1 == "installed" { print $2 "\t" $3 }' \
 		| sort -rn | head -n $n \
 		| awk '{ printf "%8.1f MiB  %s\n", $1/1024, $2 }'
 }

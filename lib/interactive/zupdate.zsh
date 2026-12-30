@@ -22,6 +22,14 @@
 # State files: last_check, report, pending, lock and the git logs
 typeset -g _ZUPDATE_DIR="$ZSH_CACHE_HOME/autoupdate"
 
+# What git exports to hooks, editors and `rebase -x` commands. It outranks `git
+# -C`, so a shell started by one of those would update that other repo, and
+# write its files here. Everything that runs git drops these first.
+typeset -ga _ZUPDATE_GIT_VARS=(
+	GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
+	GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_NAMESPACE GIT_PREFIX
+)
+
 # Sets REPLY to the output level (0 silent, 1 summary, 2 full) of context $1
 function _zupdate_level {
 	local output
@@ -82,10 +90,27 @@ function _zupdate_net {
 	: >| "$log.failed"
 }
 
+# Clones into PART and moves it to DIR once complete, so an interrupted clone
+# never leaves a half-made DIR for shells to load or later runs to trip over.
+#   _zupdate_clone LOG PART DIR GIT-CLONE-ARG...
+function _zupdate_clone {
+	local -r log=$1 part=$2 dir=$3
+	shift 3
+	_zupdate_net "$log" git clone -q "$@" "$part"
+	# An earlier run that was interrupted may have finished its own meanwhile
+	if [[ ! -e "$log.failed" && ! -e "$dir" ]]; then
+		mv "$part" "$dir" 2>| "$log" && return 0
+		: >| "$log.failed"
+	fi
+	rm -rf "${part:?}"
+}
+
 # Prints records. $1 is the context (auto|manual), $2 the level, then records.
 # Level 0 only lets problems through.
 function _zupdate_show {
 	emulate -L zsh
+	local $_ZUPDATE_GIT_VARS
+	unset $_ZUPDATE_GIT_VARS
 	local -r context=$1
 	local -i level=$2 count
 	shift 2
@@ -130,6 +155,8 @@ function _zupdate_show {
 function _zupdate_sync {
 	emulate -L zsh
 	setopt extendedglob no_monitor no_notify
+	local $_ZUPDATE_GIT_VARS
+	unset $_ZUPDATE_GIT_VARS
 	local -r action=$1
 	local -i do_fetch=$2
 	shift 2
@@ -138,7 +165,7 @@ function _zupdate_sync {
 
 	# ---- Vendored repos: prepare, and start fetching in the background
 	local name vpath url branch vdir gitdir track
-	local -a branch_args entries=() pids=() fetching=()
+	local -a branch_args part entries=() pids=() fetching=()
 	if (( ${targets[(I)^repo]} )); then
 		if _zvendor_entries; then
 			entries=($reply)
@@ -153,15 +180,22 @@ function _zupdate_sync {
 		log="$_ZUPDATE_DIR/$name.log"
 		rm -f "$log.failed"
 
-		# Old submodule checkout: .git is a file pointing into .git/modules/
-		if [[ "$action" == apply && -f "$vdir/.git" ]]; then
+		# Old submodule checkout: .git is a file pointing into .git/modules/. One
+		# pointing elsewhere (a worktree of the user's own clone) isn't ours.
+		if [[ -f "$vdir/.git" && "$(<"$vdir/.git")" != *".git/modules/"* ]]; then
+			zu_records+=(skip $name "$vdir" "is a worktree of another repo; not updating it" "")
+			continue
+		elif [[ "$action" == apply && -f "$vdir/.git" ]]; then
 			gitdir=$(git -C "$vdir" rev-parse --absolute-git-dir 2>/dev/null)
-			if [[ -n "$gitdir" && "$gitdir" == "$ZDOTDIR/.git/modules/"* ]]; then
+			if [[ "$gitdir" == "${ZDOTDIR:A}/.git/modules/"* ]]; then
 				# core.worktree is relative to the old gitdir and wrong once moved;
 				# edit the file directly, since git would chdir into it first
 				rm "$vdir/.git" && mv "$gitdir" "$vdir/.git" \
 					&& git config -f "$vdir/.git/config" --unset core.worktree \
 					&& zu_records+=(warn $name "$vdir" "turned from a git submodule into a plain clone" "")
+			elif [[ -n "$gitdir" ]]; then
+				zu_records+=(skip $name "$vdir" "is a submodule of another repo; not updating it" "")
+				continue
 			else
 				zu_records+=(warn $name "$vdir" "had a dangling submodule gitdir; cloned again" "")
 				rm -rf "${vdir:?}"
@@ -178,7 +212,10 @@ function _zupdate_sync {
 			fi
 			branch_args=()
 			[[ "$branch" != - ]] && branch_args=(-b "$branch")
-			GIT_TERMINAL_PROMPT=0 _zupdate_net "$log" git clone -q --depth 1 --single-branch $branch_args "$url" "$vdir" &
+			# Leftovers of runs that were killed; a recent one may still be in use
+			part=("$vdir".part.<->(N/mh+1))
+			(( ${#part} )) && rm -rf $part
+			GIT_TERMINAL_PROMPT=0 _zupdate_clone "$log" "$vdir.part.$RANDOM" "$vdir" --depth 1 --single-branch $branch_args "$url" &
 			pids+=($!)
 			fetching+=(clone $name "$vdir" -)
 			continue
@@ -250,6 +287,10 @@ function _zupdate_sync {
 				zu_records+=(available $repo_name "$ZDOTDIR" $refs)
 			elif git -C "$ZDOTDIR" merge -q --ff-only "$refs[2]" &>| "$log"; then
 				zu_records+=(updated $repo_name "$ZDOTDIR" $refs)
+				# compinit only rebuilds its dump when the number of completion files
+				# changes, so one renamed or given another #compdef would be missed
+				[[ -z "$ZSH_COMPDUMP" ]] || git -C "$ZDOTDIR" diff --quiet $refs -- completions \
+					|| rm -f "$ZSH_COMPDUMP"{,.zwc}
 				# Tracked stage files the user's overlay replaces don't run, so their
 				# upstream changes would be missed silently: point them out.
 				local changed
@@ -303,11 +344,15 @@ function _zupdate_sync {
 	return 0
 }
 
-# zcompile helper
+# Compiles file $1 if its .zwc is missing or older. $2: verbosity
+# -U, or the aliases of the shell that happens to run this would be compiled into
+# the functions of every shell. Written aside first, since a shell starting
+# meanwhile would read a half-written .zwc.
 function _zcompile_file {
 	local f="$1"
 	local -i verbosity="${2:-0}"
-	local filepath="${${f:h}//$ZDOTDIR\/**\/plugins\/}"
+	local filepath="${${f:h}#$ZDOTDIR/}"
+	local tmp="$f.$$.zwc"
 
 	# If checking for test files, leave early
 	[[ "$filepath" == */test* ]] && return
@@ -315,7 +360,7 @@ function _zcompile_file {
 	(( $verbosity > 2 )) && print_fn -nd "Checking $filepath/${f:t}..."
 	if [[ ! -f "${f}.zwc" || "$f" -nt "${f}.zwc" ]]; then
 		(( $verbosity > 1 )) && print_fn -ni "Compiling $filepath/${f:t}..."
-		zcompile "$f"
+		zcompile -U "$tmp" "$f" && mv -f "$tmp" "$f.zwc" || { rm -f "$tmp"; return 1 }
 	fi
 }
 
@@ -324,7 +369,8 @@ function _zupdate_compile {
 	local f
 	local -a plugin_dirs=("$ZSH_CUSTOM") p_results
 	[[ -n "$ZSH" ]] && plugin_dirs+=("$ZSH")
-	for f in "$ZDOTDIR"/lib/**/*.zsh(N.); do
+	for f in "$ZDOTDIR"/lib/{**/*.zsh,util/*}(N.); do
+		[[ "$f" == *.zwc ]] && continue
 		_zcompile_file "$f" $1
 	done
 	local plugin
@@ -397,15 +443,17 @@ function zupdate {
 	(( ${f_steps[(I)(-r|--repo)]} )) && targets+=(repo)
 	(( ${f_steps[(I)(-s|--submodules)]} )) && targets+=(submodules)
 
+	# Locked throughout: a file compiled while an update replaces it would get a
+	# .zwc with the old code that's newer than the source, and so never replaced
 	local -i retval=0
-	if (( ${#targets} )); then
-		local zu_lock_fd
-		local -a zu_records=()
-		if ! _zupdate_lock 0; then
-			(( verbosity )) && print_fn -ni "Waiting for a running update to finish..."
-			_zupdate_lock ${zu_timeout:-120} || { print_fn -e "Another update is still running"; return 1 }
-		fi
-		{
+	local zu_lock_fd
+	if ! _zupdate_lock 0; then
+		(( verbosity )) && print_fn -ni "Waiting for a running update to finish..."
+		_zupdate_lock ${zu_timeout:-120} || { print_fn -e "Another update is still running"; return 1 }
+	fi
+	{
+		if (( ${#targets} )); then
+			local -a zu_records=()
 			(( verbosity )) && [[ -t 2 ]] && >&2 printf "Checking for updates..."
 			_zupdate_sync apply 1 $targets
 			(( verbosity )) && [[ -t 2 ]] && >&2 printf '\r\033[0K'
@@ -424,23 +472,26 @@ function zupdate {
 				rm -f "$_ZUPDATE_DIR"/{report,pending}
 				_zautoupdate_stamp 0
 			fi
-		} always {
-			[[ -n "$zu_lock_fd" ]] && zsystem flock -u $zu_lock_fd
-		}
-	fi
+		fi
 
-	# Clean up .zwc files
-	if (( ${f_steps[(I)(-C|--clean)]} )); then
-		local -a plugin_dirs=("$ZSH_CUSTOM")
-		[[ -n "$ZSH" ]] && plugin_dirs+=("$ZSH")
-		(( $verbosity )) && print "Cleaning up *.zwc files in lib/ and plugins..."
-		rm -f "${ZDOTDIR}"/{extensions,lib}/**/*.zwc(.N) ${^plugin_dirs}/plugins/*/**/*.zwc(.N)
-	fi
+		# Clean up .zwc files
+		if (( ${f_steps[(I)(-C|--clean)]} )); then
+			local -a plugin_dirs=("$ZSH_CUSTOM")
+			[[ -n "$ZSH" ]] && plugin_dirs+=("$ZSH")
+			(( $verbosity )) && print "Cleaning up *.zwc files in lib/ and plugins..."
+			rm -f "${ZDOTDIR}"/{extensions,lib}/**/*.zwc(.N) ${^plugin_dirs}/plugins/*/**/*.zwc(.N)
+		fi
 
-	# (Re)compile libraries and plugins
+		# (Re)compile libraries and plugins
+		if (( ${f_steps[(I)(-c|--compile)]} )); then
+			(( $verbosity )) && print "Recompiling libraries and plugins..."
+			_zupdate_compile $verbosity
+		fi
+	} always {
+		[[ -n "$zu_lock_fd" ]] && zsystem flock -u $zu_lock_fd
+	}
+
 	if (( ${f_steps[(I)(-c|--compile)]} )); then
-		(( $verbosity )) && print "Recompiling libraries and plugins..."
-		_zupdate_compile $verbosity
 		(( $verbosity )) && print "Reloading freshly recompiled libraries..."
 		zsource -L
 	fi
@@ -528,9 +579,8 @@ function _zautoupdate_worker {
 	# Another shell may have finished a check since this one decided to
 	_zautoupdate_due || (( ! do_fetch )) || return 0
 
-	# Nothing here may ask for a password, and a shell started by git (a hook,
-	# an editor) must not point these commands at that other repo
-	unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR GIT_PREFIX
+	unset $_ZUPDATE_GIT_VARS
+	# Nothing here may ask for a password
 	local ssh_cmd=${GIT_SSH_COMMAND:-$(git -C "$ZDOTDIR" config core.sshCommand)}
 	export GIT_SSH_COMMAND="${ssh_cmd:-${GIT_SSH:-ssh}} -o BatchMode=yes -o ConnectTimeout=10"
 	export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= SSH_ASKPASS_REQUIRE=never
@@ -646,14 +696,14 @@ function _zautoupdate_typed_ahead {
 #   _zautoupdate_now FETCH(0|1)
 function _zautoupdate_now {
 	setopt local_options local_traps
-	local -r before=$(git -C "$ZDOTDIR" rev-parse HEAD 2>/dev/null)
+	local -r before=$(unset $_ZUPDATE_GIT_VARS; git -C "$ZDOTDIR" rev-parse HEAD 2>/dev/null)
 	# Ctrl-C stops the update, not the shell that's starting
 	trap ':' INT
 	( trap 'exit 130' INT; _zautoupdate_worker apply $1 5 ) </dev/null &>/dev/null
 	(( $? == 130 )) && _zautoupdate_stamp 1
 	>&2 printf '\r\033[0K'
 	_zautoupdate_report 0
-	[[ "$(git -C "$ZDOTDIR" rev-parse HEAD 2>/dev/null)" == "$before" ]] && return 0
+	[[ "$(unset $_ZUPDATE_GIT_VARS; git -C "$ZDOTDIR" rev-parse HEAD 2>/dev/null)" == "$before" ]] && return 0
 	local -a args=()
 	[[ -o login ]] && args+=(-l)
 	exec zsh $args

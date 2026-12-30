@@ -6,6 +6,11 @@
 local curcontext="$curcontext" state state_descr line
 typeset -A opt_args
 
+# The script itself runs on jaq, falling back to jq; either will do here.
+_owrt-config_jq() {
+	if (( $+commands[jaq] )); then jaq "$@"; else command jq "$@"; fi
+}
+
 _owrt-config_store_path() {
 	local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/owrt-config"
 	local config_file="$config_dir/config.json"
@@ -15,8 +20,8 @@ _owrt-config_store_path() {
 		print -r -- "$OWRT_CONFIG_STORE_PATH"
 		return
 	fi
-	if [[ -f "$config_file" ]] && (( $+commands[jq] )); then
-		local p; p="$(jq -r '.store_path // empty' "$config_file" 2>/dev/null)"
+	if [[ -f "$config_file" ]] && (( $+commands[jaq] || $+commands[jq] )); then
+		local p; p="$(_owrt-config_jq -r '.store_path // empty' "$config_file" 2>/dev/null)"
 		[[ -n "$p" ]] && { print -r -- "$p"; return }
 	fi
 	print -r -- "$default_store"
@@ -25,11 +30,11 @@ _owrt-config_store_path() {
 _owrt-config_router_ids() {
 	local store; store="$(_owrt-config_store_path)"
 	[[ -f "$store" ]] || return
-	(( $+commands[jq] )) || return
+	(( $+commands[jaq] || $+commands[jq] )) || return
 
 	local -a ids descs
-	ids=("${(@f)$(jq -r '.routers[]?.id // empty' "$store" 2>/dev/null)}")
-	descs=("${(@f)$(jq -r '.routers[]? | "\(.id):\(.host) [\((.tags // []) | join(","))]"' "$store" 2>/dev/null)}")
+	ids=("${(@f)$(_owrt-config_jq -r '.routers[]?.id // empty' "$store" 2>/dev/null)}")
+	descs=("${(@f)$(_owrt-config_jq -r '.routers[]? | "\(.id):\(.host) [\((.tags // []) | join(","))]"' "$store" 2>/dev/null)}")
 	(( ${#descs} )) && _describe -t routers 'router' descs || \
 		_describe -t routers 'router' ids
 }
@@ -37,19 +42,19 @@ _owrt-config_router_ids() {
 _owrt-config_tags() {
 	local store; store="$(_owrt-config_store_path)"
 	[[ -f "$store" ]] || return
-	(( $+commands[jq] )) || return
+	(( $+commands[jaq] || $+commands[jq] )) || return
 
 	local -a tags
-	tags=("${(@f)$(jq -r '[.routers[]?.tags[]?] | unique | .[]' "$store" 2>/dev/null)}")
+	tags=("${(@f)$(_owrt-config_jq -r '[.routers[]?.tags[]?] | unique | .[]' "$store" 2>/dev/null)}")
 	(( ${#tags} )) && _describe -t tags 'tag' tags
 }
 
 _owrt-config_networks() {
 	local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/owrt-config"
 	local config_file="$config_dir/config.json"
-	[[ -f "$config_file" ]] && (( $+commands[jq] )) || return
+	[[ -f "$config_file" ]] && (( $+commands[jaq] || $+commands[jq] )) || return
 	local -a nets
-	nets=("${(@f)$(jq -r '.networks // {} | to_entries[] | "\(.value):\(.key)"' "$config_file" 2>/dev/null)}")
+	nets=("${(@f)$(_owrt-config_jq -r '.networks // {} | to_entries[] | "\(.value):\(.key)"' "$config_file" 2>/dev/null)}")
 	(( ${#nets} )) && _describe -t networks 'network' nets
 }
 
@@ -63,7 +68,7 @@ _owrt-config_tasks() {
 	(( ${#tasks} )) || tasks=(
 		'wifi-passwd:Prompt for new Wi-Fi password and apply to both radios'
 		'update-pkgs:Update package index and upgrade installed packages (apk)'
-		'sysupgrade:Run auc (attended sysupgrade)'
+		'sysupgrade:Run owut (attended sysupgrade)'
 	)
 	_describe -t tasks 'task' tasks
 }
@@ -165,11 +170,11 @@ _owrt-config_cmd_run() {
 }
 
 _owrt-config_config_task_names() {
-	local store config_file="${XDG_CONFIG_HOME:-$HOME/.config}/owrt-config/config.json"
+	local config_file="${XDG_CONFIG_HOME:-$HOME/.config}/owrt-config/config.json"
 	[[ -f "$config_file" ]] || return
-	(( $+commands[jq] )) || return
+	(( $+commands[jaq] || $+commands[jq] )) || return
 	local -a names
-	names=("${(@f)$(jq -r '.tasks // {} | keys[]?' "$config_file" 2>/dev/null)}")
+	names=("${(@f)$(_owrt-config_jq -r '.tasks // {} | keys[]?' "$config_file" 2>/dev/null)}")
 	(( ${#names} )) && _describe -t config-tasks 'config task' names
 }
 

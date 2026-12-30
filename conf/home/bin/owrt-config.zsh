@@ -87,7 +87,7 @@ typeset -gA CMD_HELP=(
 
 # Tasks that reboot the router: always sequential, wait for the router to come back.
 # An unattended AP update scheduler drives `run -r ID --task sysupgrade[:VERSION]` and `ssh ID CMD` and parses
-# the run Summary table and exit codes (254 = never came back); it self-tests whenever this file changes.
+# the run Summary table and exit codes (254 = never came back, 255 = never connected); it self-tests whenever this file changes.
 typeset -gA TASK_REBOOTS=(sysupgrade 1)
 
 # --- Storage paths ---
@@ -109,33 +109,35 @@ typeset -gA TASK_DESCRIPTIONS=(
 
 # Human-readable command summary per built-in task (for `task list`).
 typeset -gA TASK_BUILTIN_COMMANDS=(
-	wifi-passwd "<prompts> && uci set wireless.default_radio{0,1}.key=... && uci commit wireless && wifi"
+	wifi-passwd "<prompts> && uci set wireless.default_radio{0,1}.key=\"\$wifi_key\" && uci commit wireless && wifi"
 	update-pkgs "apk update && apk upgrade"
 	sysupgrade  "owut upgrade [-V VERSION]"
 )
+
+# Secret the wifi-passwd task sends on the remote command's stdin, so it never shows up in the plan, the logs
+# or a process list.
+typeset -g WIFI_KEY=""
+
+function _ask_wifi_key {
+	local first
+	ask -kp "Input new Wi-Fi password" -- -s
+	print
+	first="$REPLY"
+	ask -kp "Confirm Wi-Fi password" -- -s
+	print
+	[[ "$first" == "$REPLY" ]] || { print_fn -e "Password mismatch."; return 1; }
+	# hostapd refuses anything else, which would take the network down on every router.
+	(( ${#first} >= 8 && ${#first} <= 64 )) || { print_fn -e "A Wi-Fi password has 8 to 63 characters."; return 1; }
+	WIFI_KEY="$first"
+}
 
 function _task_cmds {
 	# Echo each command on its own line; caller collects them.
 	case "$1" in
 		wifi-passwd)
-			local tmp_passwd new_passwd
-			ask -kp "Input new Wi-Fi password" -- -s
-			print
-			tmp_passwd="$(print -r -- "$REPLY" | sha256sum)"
-			new_passwd="$REPLY"
-			ask -kp "Confirm Wi-Fi password" -- -s
-			print
-			if [[ "$tmp_passwd" != "$(print -r -- "$REPLY" | sha256sum)" ]]; then
-				print_fn -e "Password mismatch."
-				return 1
-			fi
-			# Single-quote the password for safe transport; reject embedded single quotes.
-			if [[ "$new_passwd" == *\'* ]]; then
-				print_fn -e "Wi-Fi password cannot contain single quotes."
-				return 1
-			fi
-			print -r -- "uci set wireless.default_radio0.key='$new_passwd'"
-			print -r -- "uci set wireless.default_radio1.key='$new_passwd'"
+			# owrt_run asks for the key and puts it in $wifi_key on the router.
+			print -r -- 'uci set wireless.default_radio0.key="$wifi_key"'
+			print -r -- 'uci set wireless.default_radio1.key="$wifi_key"'
 			print -r -- "uci commit wireless"
 			print -r -- "wifi"
 		;;
@@ -312,6 +314,7 @@ function owrt_list {
 		-columns:=f_columns \
 		{a,-all}=f_all \
 		|| return 1
+	zopt_values f_tag f_columns
 
 	local available="id:Router id|host:SSH host|user:Effective SSH user|port:Effective SSH port|tags:Comma-joined tag list|net:Network this router belongs to|created:Created timestamp|updated:Updated timestamp"
 	local cols rc
@@ -408,6 +411,7 @@ function owrt_add {
 			-network:=f_network \
 			{t,-tag}+:=f_tag \
 			|| return 1
+		zopt_values f_host f_user f_port f_network f_tag
 		tags+=("${(@)f_tag:#(-t|--tag)}")
 		(( $# )) || break
 		id_args+=("$1"); shift
@@ -423,7 +427,7 @@ function owrt_add {
 
 	local port_arg=null
 	if (( ${#f_port} )); then
-		[[ "${f_port[-1]}" =~ '^[0-9]+$' ]] || { print_fn -e "Invalid port: %s" "${f_port[-1]}"; return 1; }
+		is_int "${f_port[-1]}" || { print_fn -e "Invalid port: %s" "${f_port[-1]}"; return 1; }
 		port_arg="${f_port[-1]}"
 	fi
 
@@ -524,6 +528,7 @@ function owrt_edit {
 		{t,-tag}+:=f_tag \
 		-untag+:=f_untag \
 		|| return 1
+	zopt_values f_host f_user f_port f_id f_network f_tag f_untag
 
 	local data router
 	data="$(_json_read)" || return 1
@@ -534,22 +539,14 @@ function owrt_edit {
 
 	# No flags → $EDITOR
 	if (( ! ${#f_host} && ! ${#f_user} && ! ${#f_port} && ! ${#f_id} && ! ${#f_tag} && ! ${#f_untag} && ! ${#f_network} )); then
-		local tmp editor
-		tmp="$(mktemp --suffix=.json)" || return 1
-		print -r -- "$router" | jaq . > "$tmp"
-		editor="${EDITOR:-${VISUAL:-vi}}"
-		"$editor" "$tmp" || { rm -f "$tmp"; return 1; }
+		local REPLY
+		json_edit "$router" 'type == "object" and (.id | type == "string") and (.host | type == "string")' || {
+			(( $? == 2 )) && print_fn -e "Edited JSON must have string 'id' and 'host' fields; not saving."
+			return 1
+		}
 
-		if ! jaq -e 'type == "object" and (.id | type == "string") and (.host | type == "string")' "$tmp" >/dev/null 2>&1; then
-			print_fn -e "Edited JSON must have string 'id' and 'host' fields; not saving."
-			rm -f "$tmp"; return 1
-		fi
-
-		local new_router; new_router="$(jaq --arg now "$(now)" '.updated_at = $now' "$tmp")"
-		rm -f "$tmp"
-
-		jaq --arg id "$id" --argjson new "$new_router" \
-			'.routers |= map(if .id == $id then $new else . end)' <<< "$data" | _json_write || return 1
+		jaq --arg id "$id" --argjson new "$REPLY" --arg now "$(now)" \
+			'.routers |= map(if .id == $id then $new + {updated_at: $now} else . end)' <<< "$data" | _json_write || return 1
 		print_fn -s "Updated: %s" "$id"
 		return 0
 	fi
@@ -567,7 +564,7 @@ function owrt_edit {
 
 	local port_arg=null
 	if (( ${#f_port} )); then
-		[[ "${f_port[-1]}" =~ '^[0-9]+$' ]] || { print_fn -e "Invalid port: %s" "${f_port[-1]}"; return 1; }
+		is_int "${f_port[-1]}" || { print_fn -e "Invalid port: %s" "${f_port[-1]}"; return 1; }
 		port_arg="${f_port[-1]}"
 	fi
 
@@ -589,8 +586,8 @@ function owrt_edit {
 		--argjson port "$port_arg" \
 		--argjson set_network "$set_network" \
 		--arg network "$network" \
-		--argjson add "$(print -r -- "$add_tags" | jaq -R 'split(" ") | map(select(length>0))')" \
-		--argjson del "$(print -r -- "$del_tags" | jaq -R 'split(" ") | map(select(length>0))')" \
+		--argjson add "$(jaq -n '$ARGS.positional' --args -- "${add_tags[@]}")" \
+		--argjson del "$(jaq -n '$ARGS.positional' --args -- "${del_tags[@]}")" \
 		--arg now "$(now)" \
 		'.routers |= map(
 			if .id == $id then
@@ -621,7 +618,7 @@ function owrt_config {
 			case "$key" in
 				user|prefix|domain|store_path) ;;
 				port)
-					[[ "$value" =~ '^[0-9]+$' ]] || { print_fn -e "Port must be numeric."; return 1; }
+					is_int "$value" || { print_fn -e "Port must be numeric."; return 1; }
 				;;
 				network)
 					# Name whichever LAN we're on right now, keyed by its fingerprint.
@@ -630,23 +627,23 @@ function owrt_config {
 				;;
 				*) print_fn -e "Unknown config key: %s" "$key"; return 1 ;;
 			esac
-			local tmp; tmp="$(mktemp)" || return 1
-			case "$key" in
-				store_path)
-					jaq --arg v "$value" '.store_path = $v' "$CONFIG_FILE_PATH" > "$tmp"
-				;;
-				port)
-					jaq --argjson v "$value" '.defaults.port = $v' "$CONFIG_FILE_PATH" > "$tmp"
-				;;
-				network)
-					jaq --arg k "$net_key" --arg v "$value" \
-						'.networks = ((.networks // {}) | .[$k] = $v)' "$CONFIG_FILE_PATH" > "$tmp"
-				;;
-				*)
-					jaq --arg k "$key" --arg v "$value" '.defaults[$k] = $v' "$CONFIG_FILE_PATH" > "$tmp"
-				;;
-			esac
-			[[ -s "$tmp" ]] && mv "$tmp" "$CONFIG_FILE_PATH" || { rm -f "$tmp"; return 1; }
+			{
+				case "$key" in
+					store_path)
+						jaq --arg v "$value" '.store_path = $v' "$CONFIG_FILE_PATH"
+					;;
+					port)
+						jaq --argjson v "$value" '.defaults.port = $v' "$CONFIG_FILE_PATH"
+					;;
+					network)
+						jaq --arg k "$net_key" --arg v "$value" \
+							'.networks = ((.networks // {}) | .[$k] = $v)' "$CONFIG_FILE_PATH"
+					;;
+					*)
+						jaq --arg k "$key" --arg v "$value" '.defaults[$k] = $v' "$CONFIG_FILE_PATH"
+					;;
+				esac
+			} | file_replace "$CONFIG_FILE_PATH" || return 1
 			if [[ "$key" == network ]]; then
 				print_fn -s "Named network %s = %s" "$net_key" "$value"
 			else
@@ -668,6 +665,8 @@ function owrt_task {
 		add)
 			local name="$1"; shift 2>/dev/null
 			[[ -n "$name" ]] || { print -u2 "Usage: $THIS task add NAME [--description DESC] -c CMD [-c CMD]..."; return 1; }
+			# Built-ins win when a task runs, so one of the same name would never be used.
+			[[ -z "${TASK_DESCRIPTIONS[${name%%:*}]-}" ]] || { print_fn -e "Built-in task, choose another name: %s" "$name"; return 1; }
 
 			local f_desc
 			local -a f_cmds
@@ -675,13 +674,13 @@ function owrt_task {
 				{d,-description}:=f_desc \
 				{c,-command}+:=f_cmds \
 				|| return 1
+			zopt_values f_desc f_cmds
 
 			local -a cmds=("${(@)f_cmds:#(-c|--command)}")
 			(( ${#cmds} )) || { print_fn -e "At least one command (-c CMD) is required."; return 1; }
 
 			local desc="${f_desc[-1]}"
 
-			local tmp; tmp="$(mktemp)" || return 1
 			jaq \
 				--arg name "$name" \
 				--arg desc "$desc" \
@@ -690,15 +689,14 @@ function owrt_task {
 				 | .tasks[$name] = (
 				     {commands: $cmds}
 				     + (if $desc != "" then {description: $desc} else {} end)
-				 )' "$CONFIG_FILE_PATH" > "$tmp" \
-				&& mv "$tmp" "$CONFIG_FILE_PATH" \
-				|| { rm -f "$tmp"; return 1; }
+				 )' "$CONFIG_FILE_PATH" | file_replace "$CONFIG_FILE_PATH" || return 1
 
 			print_fn -s "Added task: %s (%d command%s)" "$name" "${#cmds}" "$( (( ${#cmds} == 1 )) || print s )"
 		;;
 		list|ls)
 			local f_names f_columns
 			zparseopts -D -F -K -- -names=f_names -columns:=f_columns || return 1
+			zopt_values f_columns
 
 			local available="name:Task name|description:Task description|source:built-in or config|commands:Joined command list"
 			local cols rc
@@ -707,7 +705,7 @@ function owrt_task {
 			(( rc == 2 )) && return 0
 			(( rc == 0 )) || return $rc
 
-			# Merge built-in tasks with config-defined tasks; config overrides on name collision.
+			# Merge built-in tasks with config-defined tasks; built-ins win on name collision, as in _task_cmds.
 			local -A all_desc all_cmds
 			local name
 			for name in "${(@k)TASK_DESCRIPTIONS}"; do
@@ -722,6 +720,7 @@ function owrt_task {
 			for entry in "${entries[@]}"; do
 				[[ -n "$entry" ]] || continue
 				name="${entry%%$'\t'*}"
+				[[ -z "${TASK_DESCRIPTIONS[$name]-}" ]] || continue
 				local rest="${entry#*$'\t'}"
 				desc="${rest%%$'\t'*}"
 				cmds="${rest#*$'\t'}"
@@ -775,10 +774,7 @@ function owrt_task {
 				print_fn -e "Task not found in config: %s" "$name"
 				return 1
 			fi
-			local tmp; tmp="$(mktemp)" || return 1
-			jaq --arg name "$name" 'del(.tasks[$name])' "$CONFIG_FILE_PATH" > "$tmp" \
-				&& mv "$tmp" "$CONFIG_FILE_PATH" \
-				|| { rm -f "$tmp"; return 1; }
+			jaq --arg name "$name" 'del(.tasks[$name])' "$CONFIG_FILE_PATH" | file_replace "$CONFIG_FILE_PATH" || return 1
 			print_fn -s "Removed task: %s" "$name"
 		;;
 		*)
@@ -905,8 +901,12 @@ function _run_one {
 		return
 	fi
 
+	# ssh runs LocalCommand here once it has logged in
+	local logged_in="touch ${(q)logfile}.logged-in"
 	local -i ec
 	ssh \
+		-o PermitLocalCommand=yes \
+		-o LocalCommand="${logged_in//\%/%%}" \
 		-o BatchMode=no \
 		-o ConnectTimeout=10 \
 		-o ServerAliveInterval=15 \
@@ -915,11 +915,17 @@ function _run_one {
 		-p "$port" \
 		"$user_host" \
 		"$cmd" \
-		</dev/null \
+		< <([[ -z "$WIFI_KEY" ]] || print -r -- "$WIFI_KEY") \
 		2>&1 \
 		| { if (( stream )); then tee "$logfile" | _progress_filter; else cat > "$logfile"; fi }
 	ec=${pipestatus[1]}
 	print -- "$ec" > "${logfile}.exit"
+}
+
+# True when ssh failed before logging in for the run of LOG, so no command ran there. Its
+# messages alone can't tell: some of them also show up when a session drops.
+function _never_connected {
+	[[ ! -e "$1.logged-in" ]] && LC_ALL=C grep -qaE '^(ssh: |kex_exchange_identification: |banner exchange: |ssh_dispatch_run_fatal: |Host key verification failed|Unable to negotiate with |Received disconnect from |Connection (closed|reset) by |Connection timed out during banner|[^ ]+: Permission denied \()' "$1"
 }
 
 # Wait until a router answers SSH again after a reboot. Args: id [timeout_s]
@@ -955,6 +961,7 @@ function owrt_run {
 		{e,-exit-on-error}=f_error \
 		{n,-dry-run}=f_dry \
 		|| return 1
+	zopt_values f_routers f_ex_routers f_tags f_cmds f_tasks
 
 	local -a includes=("${(@)f_routers:#(-r|--router)}")
 	local -a excludes=("${(@)f_ex_routers:#(-R|--exclude-router)}")
@@ -966,6 +973,11 @@ function owrt_run {
 	local -a cmds=()
 	local task line
 	for task in "${tasks[@]}"; do
+		if [[ "$task" == wifi-passwd && -z "$WIFI_KEY" ]]; then
+			_ask_wifi_key || return 1
+			# First of all, so no other command can eat the key from stdin.
+			cmds=("IFS= read -r wifi_key" "${cmds[@]}")
+		fi
 		local -a expanded=()
 		expanded=("${(@f)$(_task_cmds "$task")}") || return 1
 		(( ${#expanded} )) || { print_fn -e "Task produced no commands: %s" "$task"; return 1; }
@@ -1024,7 +1036,8 @@ function owrt_run {
 		done
 		wait $pids
 		for id in "${router_ids[@]}"; do
-			local ec; ec="$(< "$tmpdir/$id.exit")"
+			# No exit code recorded (e.g. a full /tmp) is a failure, not a 0.
+			local ec; ec="$(< "$tmpdir/$id.exit")"; ec="${ec:-1}"
 			exit_codes[$id]=$ec
 			if (( ec != 0 )); then
 				failures+=("$id")
@@ -1042,9 +1055,12 @@ function owrt_run {
 		for id in "${router_ids[@]}"; do
 			print_fn -i "→ %s" "$id"
 			_run_one "$id" "$joined" "$tmpdir/$id" "$dry" 1
-			ec="$(< "$tmpdir/$id.exit")"
+			ec="$(< "$tmpdir/$id.exit")"; ec="${ec:-1}"
+			if (( reboots && ! dry && ec == 255 )) && _never_connected "$tmpdir/$id"; then
+				# Stays a 255: nothing ran, so there's no reboot to wait for.
+				print_fn -e "%s: the connection failed, so the task never ran there." "$id"
 			# A reboot task drops the SSH link (255): wait for the router before moving on.
-			if (( reboots && ! dry )) && { (( ec == 255 )) || { (( ec == 0 )) && grep -q "rebooting" "$tmpdir/$id" 2>/dev/null; }; }; then
+			elif (( reboots && ! dry )) && { (( ec == 255 )) || { (( ec == 0 )) && grep -q "rebooting" "$tmpdir/$id" 2>/dev/null; }; }; then
 				print_fn -i "%s: rebooting; waiting for it to return..." "$id"
 				if _wait_router_back "$id"; then
 					print_fn -i "%s is back online." "$id"
@@ -1166,7 +1182,7 @@ function _network_resolve_key {
 
 # --- Network scan ---
 
-typeset -g _NET_PROBE_FILE="${TMPDIR:-/tmp}/owrt-netprobe.$$"
+typeset -g _NET_PROBE_FILE=""  # created in MAIN
 
 function _net_run {
 	# Run a shell command string with the privilege Android needs to read
@@ -1311,13 +1327,17 @@ function _scan_probe_http {
 
 function _scan_probe_ssh {
 	# Fingerprint OpenWRT by reading its release files. Key-auth only and
-	# non-interactive, so a host without a usable key fails silently.
+	# non-interactive, so a host without a usable key fails silently. Whatever answers
+	# on the LAN isn't trusted by being scanned: no key goes into known_hosts and no
+	# agent is forwarded.
 	local ip="$1" user out
 	user="$(_config_value '.defaults.user')"
 	out="$(ssh \
 		-o BatchMode=yes \
 		-o ConnectTimeout=3 \
-		-o StrictHostKeyChecking=accept-new \
+		-o StrictHostKeyChecking=no \
+		-o UserKnownHostsFile=/dev/null \
+		-o ForwardAgent=no \
 		-o PreferredAuthentications=publickey \
 		"${user:+$user@}$ip" \
 		'cat /etc/openwrt_release /etc/os-release 2>/dev/null' \
@@ -1358,6 +1378,7 @@ function owrt_scan {
 		{t,-tag}+:=f_tag \
 		-add=f_add \
 		|| return 1
+	zopt_values f_subnet f_columns f_user f_port f_tag
 
 	command-has -av nmap || { print_fn -e "scan requires nmap."; return 1; }
 
@@ -1382,7 +1403,7 @@ function owrt_scan {
 
 	local port_arg=null
 	if (( ${#f_port} )); then
-		[[ "${f_port[-1]}" =~ '^[0-9]+$' ]] || { print_fn -e "Invalid port: %s" "${f_port[-1]}"; return 1; }
+		is_int "${f_port[-1]}" || { print_fn -e "Invalid port: %s" "${f_port[-1]}"; return 1; }
 		port_arg="${f_port[-1]}"
 	fi
 	local -a tags=("${(@)f_tag:#(-t|--tag)}")
@@ -1550,8 +1571,9 @@ fi
 
 _init_paths || exit 1
 
-# Drop the cached network probe (see _net_probe) when the script exits.
-TRAPEXIT() { [[ -n "$_NET_PROBE_FILE" ]] && rm -f -- "$_NET_PROBE_FILE" }
+# Cache for the network probe (see _net_probe), dropped when the script exits.
+_NET_PROBE_FILE="$(mktemp)" || exit 1
+TRAPEXIT() { rm -f -- "$_NET_PROBE_FILE" }
 
 # Contextual -h/--help: handled here once for every command (and task subcommand).
 # `ssh` only honours it as the first argument, so `ssh ID cmd -h` reaches the remote.

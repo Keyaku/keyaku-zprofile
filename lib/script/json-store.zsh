@@ -36,26 +36,30 @@ function jstore_decrypt {
 	fi
 }
 
-# jstore_encrypt PATH < json-on-stdin → write to PATH (atomic via tmp + mv).
-# *.gpg paths get gpg --symmetric; others get a plain mv.
+# jstore_encrypt PATH < json-on-stdin → replace PATH atomically.
+# *.gpg paths get gpg --symmetric; others are written as they are.
 function jstore_encrypt {
 	local store_path="$1"
-	[[ -d "${store_path:h}" ]] || mkdir -p "${store_path:h}" || return 1
-
-	local tmp; tmp="$(mktemp)" || return 1
-	cat > "$tmp" || { rm -f "$tmp"; return 1; }
-	[[ -s "$tmp" ]] || { rm -f "$tmp"; return 1; }
-
-	if [[ "${store_path:e}" == "gpg" ]]; then
-		local enc; enc="$(mktemp)" || { rm -f "$tmp"; return 1; }
-		local -a gpg_args=("${GPG_OPTS[@]}" --symmetric --output "$enc")
-		(( ${verbosity:-0} > 0 )) || gpg_args+=(--quiet)
-		gpg "${gpg_args[@]}" "$tmp" || { rm -f "$tmp" "$enc"; return 1; }
-		mv "$enc" "$store_path"
-		rm -f "$tmp"
-	else
-		mv "$tmp" "$store_path"
+	if [[ "${store_path:e}" != "gpg" ]]; then
+		file_replace "$store_path"
+		return
 	fi
+
+	local target="${store_path:A}" tmp enc
+	[[ -d "${target:h}" ]] || mkdir -p "${target:h}" || return 1
+
+	# Only the encrypted temp file goes beside the store: its directory may be synced.
+	tmp="$(mktemp)" || return 1
+	enc="$(mktemp "${target:h}/.${target:t}.XXXXXX")" || { rm -f "$tmp"; return 1; }
+	local -a gpg_args=("${GPG_OPTS[@]}" --symmetric --output "$enc")
+	(( ${verbosity:-0} > 0 )) || gpg_args+=(--quiet)
+	local -i rc=1
+	cat > "$tmp" && [[ -s "$tmp" ]] \
+		&& gpg "${gpg_args[@]}" "$tmp" \
+		&& mv -f "$enc" "$target" \
+		&& rc=0
+	rm -f "$tmp" "$enc"
+	return $rc
 }
 
 # jstore_read PATH KEY [COERCE_FILTER] → validated JSON on stdout.
@@ -100,4 +104,22 @@ function jstore_write {
 	}
 
 	print -r -- "$validated" | jstore_encrypt "$store_path"
+}
+
+# json_edit JSON CONDITION → open JSON in $EDITOR and leave the result in REPLY.
+# Returns 1 when the editor fails, 2 when the result doesn't meet CONDITION (a jq
+# expression).
+function json_edit {
+	local json="$1" condition="$2" tmp
+	# $EDITOR may carry options, e.g. "code --wait".
+	local -a editor=(${(Q)${(z)${EDITOR:-${VISUAL:-vi}}}})
+	REPLY=""
+	tmp="$(mktemp --suffix=.json)" || return 1
+	{
+		jaq . <<< "$json" > "$tmp" && "${editor[@]}" "$tmp" || return 1
+		jaq -e "$condition" "$tmp" >/dev/null 2>&1 || return 2
+		REPLY="$(<"$tmp")"
+	} always {
+		rm -f "$tmp"
+	}
 }

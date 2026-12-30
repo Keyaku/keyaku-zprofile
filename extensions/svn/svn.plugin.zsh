@@ -7,168 +7,165 @@ export SVN_STASH="$XDG_CONFIG_HOME/subversion/stash"
 [[ -d "$SVN_STASH" ]] || mkdir -p "$SVN_STASH"
 
 function svn_root {
-	svn info --show-item wc-root $@
+	svn info --show-item wc-root "$@"
 }
 
 function svn_path {
-	svn info --show-item relative-url $@ | sed 's/^\^//'
+	svn info --show-item relative-url "$@" | sed 's/^\^//'
+}
+
+# Sets REPLY to the folder with the stashes of the current working copy's repository
+function _svn_stash_dir {
+	local root
+	root="$(svn info --show-item repos-root-url)" && [[ -n "$root" ]] || return 1
+	REPLY="$SVN_STASH/${root:t}"
 }
 
 function svn_ls_stash {
-	# Arg checking
-	local BOOL_all=false
-	local BOOL_pretty=false
-
+	local -i all=0 pretty=0
 	while (( $# )); do
 		case $1 in
-		-a | --all ) BOOL_all=true ;;
-		-p | --pretty-print ) BOOL_pretty=true ;;
-		* ) echo "Invalid argument: \"$1\"" ;;
+		-a | --all ) all=1 ;;
+		-p | --pretty-print ) pretty=1 ;;
+		* ) print_fn -w "Invalid argument: '%s'" "$1" ;;
 		esac
 		shift
 	done
 
-	#
-	local stashes=()
-	local projname
-	local DIR_stash
-
-	if [[ $BOOL_all = true ]]; then
-		local stashes=()
-		for dir in $SVN_STASH/*; do
-			stashes=($(ls -tc $dir/*.patch | xargs -n 1 basename))
-			printf "$(basename $dir):"
-			echo ${stashes[@]/#/\\nL--- }
+	local dir REPLY
+	local -a stashes
+	if (( all )); then
+		for dir in "$SVN_STASH"/*(N/); do
+			stashes=("$dir"/*.patch(N.oc:t))
+			print -r -- "${dir:t}:"
+			(( ${#stashes} )) && print -rl -- "L--- "${^stashes}
 		done
-	else
-		# Assume current work directory
-
-		# Get project name and format patch filename
-		projname="$(basename $(svn info | grep 'Repository Root' | cut -d' ' -f3))"
-		DIR_stash="$SVN_STASH/$projname"
-
-		# If stash directory doesn't even exist
-		if [[ ! -d "$DIR_stash" ]]; then
-			echo "No stashes found for $projname"
-			return 0
-		fi
-
-		stashes=($(ls -tc $DIR_stash/*.patch | xargs -n 1 basename))
-		printf "$projname:"
-		[[ $BOOL_pretty = true ]] && echo ${stashes[@]/#/\\nL--- } || echo "\n${stashes[*]}"
-	fi
-}
-
-function svn_stash {
-	# Check if we're in an svn repo
-	[[ $(svn info >/dev/null; echo $?) -eq 0 ]] || return 1
-
-	# Check if there are changes to be done
-	if [[ -z "$(svn diff)" ]]; then
-		echo "There are no changes to be stashed"
 		return 0
 	fi
 
-	# Create stash directory if missing, and get project name
-	local projname="$(basename $(svn info | grep 'Repository Root' | cut -d' ' -f3))"
-	local DIR_stash="$SVN_STASH/$projname"
-	[[ ! -d "$DIR_stash" ]] && mkdir -p "$DIR_stash"
-
-	# Format patch filename
-	local filename="stash-$(date +%g%m%d-%H%M%S)"
-	local -i loop=0
-	while (( ! $loop )); do
-		ask -k -q "Name for stash?" -d "$filename.patch"
-
-		if [[ -e "$DIR_stash/$REPLY.patch" ]]; then
-			echo "$REPLY already exists. Pick another name."
-		else
-			loop=1
-			filename="$REPLY"
-		fi
-	done
-
-	local stash_patch="$DIR_stash/$filename.patch"
-	# Stash changes, then revert changes
-	svn diff > "$stash_patch"
-	if [[ $? -eq 0 ]]; then
-		svn revert -R .
-		echo "Changes were stashed to $stash_patch"
+	# Assume current work directory
+	_svn_stash_dir || return 1
+	dir=$REPLY
+	stashes=("$dir"/*.patch(N.oc:t))
+	if (( ! ${#stashes} )); then
+		echo "No stashes found for ${dir:t}"
+		return 0
 	fi
+	print -r -- "${dir:t}:"
+	(( pretty )) && print -rl -- "L--- "${^stashes} || print -r -- "$stashes"
 }
 
-function svn_unstash {
-	# Check if we're in an svn repo
-	svn info >/dev/null || return 1
+function svn_stash {
+	local REPLY
+	_svn_stash_dir || return 1
+	local -r stash_dir=$REPLY
 
-	# Get project name and format patch filename
-	local projname="$(basename $(svn info | grep 'Repository Root' | cut -d' ' -f3))"
-	local DIR_stash="$SVN_STASH/$projname"
-
-	# If stash directory doesn't even exist
-	if [[ ! -d "$DIR_stash" ]]; then
-		echo "No stashes found for $projname"
+	# Check if there are changes to be done
+	local changes
+	changes="$(LC_ALL=C svn diff)" || return 1
+	if [[ -z "$changes" ]]; then
+		echo "There are no changes to be stashed"
+		return 0
+	elif [[ "$changes" == *$'\nCannot display: file marked as a binary type.'* ]]; then
+		print_fn -e "There are changes to binary files, which a patch can't hold; reverting would lose them. Nothing was stashed"
 		return 1
 	fi
 
-	# Args parsing
-	local BOOL_keep=false
+	mkdir -p "$stash_dir" || return 1
+
+	# Pick the patch's name
 	local stash_patch
-	local to_unstash=()
+	while [[ -z "$stash_patch" ]]; do
+		ask "Name for stash?" -d "stash-$(date +%y%m%d-%H%M%S)" || return 1
+		REPLY=${REPLY%.patch}
+		if [[ -z "$REPLY" || "$REPLY" == */* ]]; then
+			echo "Not a valid name: '$REPLY'"
+		elif [[ -e "$stash_dir/$REPLY.patch" ]]; then
+			echo "$REPLY already exists. Pick another name."
+		else
+			stash_patch="$stash_dir/$REPLY.patch"
+		fi
+	done
+
+	# Stash changes, then revert changes
+	if ! svn diff > "$stash_patch" || [[ ! -s "$stash_patch" ]]; then
+		rm -f "$stash_patch"
+		print_fn -e "Couldn't save the changes; nothing was reverted"
+		return 1
+	fi
+	svn revert -R . && echo "Changes were stashed to $stash_patch"
+}
+
+function svn_unstash {
+	local REPLY
+	_svn_stash_dir || return 1
+	local -r stash_dir=$REPLY
+
+	# Args parsing
+	local -i keep=0 retval=0
+	local name
+	local -a to_unstash
 	while (( $# )); do
 		case $1 in
-		-k | --keep ) BOOL_keep=true ;;
+		-k | --keep ) keep=1 ;;
 		* )
 			# Check if value is a patch file stashed
-			if [[ -f "$DIR_stash/$(basename "$1").patch" ]]; then
-				to_unstash+=("$1")
-			else
-				echo "Invalid argument: \"$1\""
+			name=${${1:t}%.patch}
+			if [[ ! -f "$stash_dir/$name.patch" ]]; then
+				print_fn -e "No such stash: '%s'" "$1"
+				return 1
 			fi
+			to_unstash+=("$name")
 		;;
 		esac
 		shift
 	done
 
-	if (( 0 == ${#to_unstash[@]} )); then
+	if (( ! ${#to_unstash} )); then
 		# Fetch list of stashes, sorted by creation/modification date
-		local stash_list=($(ls -tc $DIR_stash/*.patch | xargs -n 1 basename | sed 's/.patch$//'))
-
-		if (( 1 < ${#stash_list[@]} )); then
+		local -a stashes=("$stash_dir"/*.patch(N.oc:t:r))
+		local -i idx=1
+		if (( ! ${#stashes} )); then
+			echo "No stashes found for ${stash_dir:t}"
+			return 1
+		elif (( 1 < ${#stashes} )); then
 			# Let user pick which stash to apply
 			echo "Which one would you like to apply?"
-			for ((idx=1; idx <= ${#stash_list[@]}; idx++)); do
-				echo "$idx. ${stash_list[$idx]}"
+			for (( idx=1; idx <= ${#stashes}; idx++ )); do
+				print -r -- "$idx. ${stashes[idx]}"
 			done
-			ask -k -q "> "
-			idx=$REPLY
-
-			if is_int $idx && [ $idx -gt 0 -a $idx -le ${#stash_list[@]} ]; then
-				to_unstash+=("${stash_list[$idx]}")
-			else
+			ask -k || return 1
+			if [[ "$REPLY" != <-> ]] || (( REPLY < 1 || REPLY > ${#stashes} )); then
 				echo "Invalid value. Try again"
 				return 1
 			fi
-		else
-			to_unstash+=("${stash_list[1]}")
+			idx=$REPLY
 		fi
+		to_unstash=("${stashes[idx]}")
 	fi
 
-	for patch_file in ${to_unstash[@]}; do
-		local stash_patch="$DIR_stash/$patch_file.patch"
-
-		echo "Applying stash \"$patch_file\"..."
-		svn patch "$stash_patch"
-		if [[ $? -eq 0 ]]; then
-			printf "Stash successful; "
-			if [[ $BOOL_keep = true ]]; then
-				echo "patch file kept."
-			else
-				rm -f "$stash_patch"
-				echo "patch file deleted."
-			fi
+	local stash_patch output
+	for name in "${to_unstash[@]}"; do
+		stash_patch="$stash_dir/$name.patch"
+		echo "Applying stash \"$name\"..."
+		if ! output="$(LC_ALL=C svn patch "$stash_patch")"; then
+			print -r -- "$output"
+			retval=1
+			continue
+		fi
+		print -r -- "$output"
+		# svn succeeds even when parts of the patch were rejected
+		if [[ "$output" == *"Summary of conflicts:"* ]]; then
+			print_fn -w "Parts of the stash didn't apply; patch file kept: %s" "$stash_patch"
+			retval=1
+		elif (( keep )); then
+			echo "Stash successful; patch file kept."
+		else
+			rm -f "$stash_patch"
+			echo "Stash successful; patch file deleted."
 		fi
 	done
+	return $retval
 }
 
 # function svn_revert {
@@ -177,7 +174,8 @@ function svn_unstash {
 
 function svn_ignore_unversioned {
 	local FILE_ignore="ignoring.txt"
-	svn status | grep "^\?" | awk "{print \$2}" > $FILE_ignore
+	# The path starts at the 9th column
+	svn status | grep '^?' | cut -c9- >| $FILE_ignore
 	echo "File '$FILE_ignore' created. After making your changes, apply the ignore with the following command:"
 	echo "svn propset svn:ignore -F ignoring.txt ."
 }
@@ -187,7 +185,8 @@ function svn_changes {
 	local BOOL_diff=false
 	local BOOL_multi=false
 	local svn_dir svn_list=()
-	local gexp="^\s*(M\|?)"
+	local -r modified='^[[:space:]]*M'
+	local gexp=$modified
 
 	local opt OPTARG OPTIND=1
 	while getopts ":admE:" opt; do
@@ -196,10 +195,10 @@ function svn_changes {
 		d) args+=("--diff") ;;
 		m) args+=("--multi") ;;
 		E) args+=("--regex" "$OPTARG") ;;
-		\?) echo "Unknown option: '$opt'"
+		\?) echo "Unknown option: '$OPTARG'"
 		esac
 	done
-	set -- ${args[@]}
+	set -- "${args[@]}"
 
 	while (( $# )); do
 		case $1 in
@@ -218,24 +217,24 @@ function svn_changes {
 	if [[ $BOOL_multi == false ]]; then
 		svn_list=(.)
 	else
-		svn_list=($(find . -maxdepth 1 -type d -not -path . | sed 's|^./||g'))
+		svn_list=(*(ND/))
 	fi
 
-	echo > changed.txt
+	echo >| changed.txt
 
-	for svn_dir in ${svn_list[@]}; do
+	for svn_dir in "${svn_list[@]}"; do
 		# Check if the given directory is an svn working copy
-		# svn status $svn_dir --depth=empty 2>/dev/null || continue
+		# svn status "$svn_dir" --depth=empty 2>/dev/null || continue
 		[[ ! -d "$svn_dir/.svn" ]] && continue
 		# TODO: filter directories
 		echo "Checking changes for $svn_dir"
-		svn status $svn_dir --ignore-externals | grep -E "$gexp" #| awk "{print \$2}"
-		svn status $svn_dir --ignore-externals | grep -E "^\s*(M\|?)" | awk "{print \$2}" >> changed.txt
+		svn status "$svn_dir" --ignore-externals | grep -E -- "$gexp"
+		svn status "$svn_dir" --ignore-externals | grep -E "$modified" | cut -c9- >> changed.txt
 	done
 
 	if [[ $BOOL_diff == true ]]; then
-		echo > changed.patch
-		while read -r line; do
+		echo >| changed.patch
+		while IFS= read -r line; do
 			[[ -f "$line" ]] && svn diff "$line" >> changed.patch
 		done < changed.txt
 	fi

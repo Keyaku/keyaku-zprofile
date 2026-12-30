@@ -4,7 +4,7 @@ function check_argc {
 		"Usage: ${funcstack[1]} numargs minargs [maxargs]"
 		"\tnumargs  - (int)                 : \$# of the running function"
 		"\tminargs  - (0 <= int)            : minimum number of arguments"
-		"\tmaxargs  - (0 <= minargs <= int) : maximum number of arguments. Defaults to ARG_MAX"
+		"\tmaxargs  - (0 <= minargs <= int) : maximum number of arguments. Default: no limit"
 	)
 
 	(( 2 <= $# && $# <= 3 )) || {
@@ -20,21 +20,17 @@ function check_argc {
 		return 1
 	}
 
-	# $1 - minimum number of args
-	# $2 - maximum number of args
-	# $3 - arg count
-	(( $+_ARGC_ARG_MAX )) || typeset -gir _ARGC_ARG_MAX=$(getconf ARG_MAX 2>/dev/null || echo 255)
-	local -i argc=$1 minargs=$2 maxargs=${3:-$_ARGC_ARG_MAX}
+	local -i argc=$1 minargs=$2 maxargs=${3:-$(( $1 > $2 ? $1 : $2 ))}
 
 	# Check if args of this function are correct
-	(( 0 <= $minargs && $minargs <= $maxargs )) || {
+	(( minargs <= maxargs )) || {
 		>&2 print -l $usage
 		return 1
 	}
 
 	# Check if the number of arguments is correct
 	(( $minargs <= $argc && $argc <= $maxargs )) || {
-		print_fn -ec "Argument mismatch: [$minargs-${maxargs//$_ARGC_ARG_MAX/no_limit}] required, $argc given."
+		print_fn -ec "Argument mismatch: [$minargs-${3:-no_limit}] required, $argc given."
 		return 1
 	}
 }
@@ -54,18 +50,12 @@ function get_funcname {
 
 # Function that checks if current execution is being sourced
 function is_sourced {
-	if [[ "$ZSH_VERSION" ]]; then
-		case $ZSH_EVAL_CONTEXT in *:file:*) return 0;; esac
-	else  # Add additional POSIX-compatible shell names here, if needed.
-		case ${0##*/} in dash|-dash|bash|-bash|ksh|-ksh|sh|-sh) return 0;; esac
-	fi
-
-	return 1  # NOT sourced.
+	[[ "$ZSH_EVAL_CONTEXT" == *:file:* ]]
 }
 
 # Function that checks if current file is being sourced by one of the main zsh profiles
 function is_sourced_by {
-	setopt extendedglob
+	setopt localoptions extendedglob
 
 	local -i retval=0
 	local -i argc=$#
@@ -74,7 +64,7 @@ function is_sourced_by {
 	if [[ -z "$ZDOTDIR" || ! -d "$ZDOTDIR" ]]; then
 		print_fn -e "ZDOTDIR is not set or does not exist."
 		return 1
-	elif ! [[ "${funcstack[-1]:h}" =~ "^${ZDOTDIR}" ]]; then
+	elif ! [[ "${funcstack[-1]:h}" == "$ZDOTDIR"* ]]; then
 		print_fn -e "ZDOTDIR is not set to a valid directory."
 		return 1
 	fi
@@ -131,7 +121,9 @@ function _print_callstack {
 	done
 }
 
-# Base function to print text formatted as "func:lineno: fmt [args]"
+# Base function to print text formatted as "func:lineno: fmt [args]".
+# Without args, FMT is the message itself and its `%` are literal, so a name or
+# path interpolated into it can't act as a format.
 function print_fn {
 	(( ${+fg} )) || { autoload -Uz colors && colors; }
 
@@ -191,7 +183,7 @@ function print_fn {
 			"\t\t-d|--debug : ${fg_bold[$lvl_color[d]]}${lvl_color[d]}${reset_color} ${fg_no_bold[$lvl_color[d]]}color${reset_color}, suited for debug"
 		)
 
-		[[ -z "$f_level" ]] && echo "Missing level argument"
+		[[ -z "$f_level" ]] && >&2 echo "Missing level argument"
 		>&2 print -l $usage
 		[[ "$f_help" ]]; return $?
 	fi
@@ -201,8 +193,8 @@ function print_fn {
 
 	# Prepare header => [timestamp]:function:lineno
 	local header
+	local -i idx=1
 	if [[ -z "$f_noheader" ]]; then
-		local -i idx=1
 		if (( ${#funcstack} <= 1 )); then
 			idx=0
 			f_level="e"
@@ -241,7 +233,8 @@ function print_fn {
 	fi
 
 	local message
-	printf -v message "$1" ${@:2}
+	(( $# == 1 )) && set -- "${1//\%/%%}"
+	printf -v message "$1" "${@:2}"
 
 	# Print message via stderr as well
 	>&2 printf "${header:+%s }${fg_no_bold[$p_color]}%s${reset_color}" "$header" "$message"
@@ -251,5 +244,5 @@ function print_fn {
 		_print_callstack $p_color
 	fi
 	>&2 printf "\n"
-	(( $idx ))
+	(( idx ))
 }

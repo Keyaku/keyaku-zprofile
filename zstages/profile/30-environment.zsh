@@ -7,9 +7,10 @@
 ### Variables that point to config files should be set here.
 ##############################################################################
 
-# Add user's local bin directory to path
-[[ -d "$HOME/.local/bin" ]] || mkdir -p "$HOME/.local/bin"
-haspath "$HOME/.local/bin" || addpath 1 "$HOME/.local/bin"
+# Some systems' /etc/profile sets PATH anew, and macOS's /etc/zprofile (path_helper) puts the system directories first again
+if whatami macOS || (( ! ${path[(Ie)$HOME/.local/bin]} )); then
+	path=("$HOME/.local/bin" ${path:#$HOME/.local/bin})
+fi
 
 # Source profile files from extensions
 _zsh_source_dir ${ZDOTDIR}/extensions "extensions/*.profile.zsh" '*/*.profile.zsh' ':zprofile:extensions'

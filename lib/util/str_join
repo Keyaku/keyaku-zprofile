@@ -1,0 +1,28 @@
+# Joins strings with delimiter
+function str_join {
+	local -r usage=(
+		"Usage: ${funcstack[1]} [OPTION...] STRING..."
+		"\t[-h|--help] : Print this help message"
+		"\t-d|--delim|--delimiter EXPRESSION : Sets the delimiter to EXPRESSION. Default: ' '"
+	)
+
+	## Setup parseopts
+	local f_help delim=" "
+	zparseopts -D -F -K -- \
+		{h,-help}=f_help \
+		{d,-delim,-delimiter}:=delim \
+		|| return $?
+	zopt_values delim
+
+	## Help/usage message
+	if [[ -n "$f_help" ]]; then
+		>&2 print -l $usage
+		[[ "$f_help" ]]; return $?
+	fi
+
+	check_argc $# 1 || return 1
+
+	## Print result
+	local d="${delim[-1]}"
+	print -rn -- "${(pj:$d:)@}"
+}
