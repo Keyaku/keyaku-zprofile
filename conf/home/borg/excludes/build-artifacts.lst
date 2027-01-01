@@ -18,8 +18,9 @@
 *.lo
 
 # Linker output
+# Linker maps (*.map) are kept on purpose: Postgres can't start without its pg_filenode.map files, and "*.map" dropped them,
+# so no Postgres database in the backup could be restored.
 *.ilk
-*.map
 *.exp
 
 # Precompiled headers
